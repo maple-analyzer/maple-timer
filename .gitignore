@@ -1,0 +1,6 @@
+/target
+config.toml
+*.toml.tmp
+
+# 참고용 별도 저장소 (자체 .git 보유)
+/ref/

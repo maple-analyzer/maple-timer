@@ -1,0 +1,129 @@
+import { Palette } from "palette.slint";
+import { Btn, TimeCell } from "widgets.slint";
+
+export enum Phase { idle, running, paused, finished }
+export enum TimerAction { start, stop, resume, reset, repeat }
+
+// Rust가 채워 주는 표시용 데이터. 계산/포맷은 모두 Rust(timer.rs)에서 한다.
+export struct TimerView {
+    name: string,
+    minutes: string,
+    seconds: string,
+    phase: Phase,
+    can-run: bool,
+}
+
+export component TimerCard inherits Rectangle {
+    in property <TimerView> view;
+    in property <bool> blink;
+    in property <float> k: 1;
+    callback action(TimerAction);
+    // 총 초 단위 증감 (분 칸 ±60, 초 칸 ±1)
+    callback adjust(int);
+
+    property <bool> editable: root.view.phase == Phase.idle || root.view.phase == Phase.paused;
+    property <color> accent: root.view.phase == Phase.running ? Palette.green
+        : root.view.phase == Phase.paused ? Palette.yellow
+        : root.view.phase == Phase.finished ? Palette.red
+        : Palette.surface2;
+    property <bool> flashing: root.view.phase == Phase.finished && root.blink;
+    property <color> time-color: root.flashing ? Palette.crust
+        : root.view.phase == Phase.finished ? Palette.red
+        : Palette.text;
+
+    border-radius: 6px * root.k;
+    border-width: max(1px, 1.5px * root.k);
+    border-color: root.accent;
+    background: root.flashing ? Palette.red : Palette.base;
+
+    VerticalLayout {
+        padding: 3px * root.k;
+        spacing: 1px * root.k;
+        alignment: center;
+
+        Text {
+            text: root.view.name;
+            color: root.flashing ? Palette.crust : Palette.subtext0;
+            font-size: 11px * root.k;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+
+        HorizontalLayout {
+            alignment: center;
+            TimeCell {
+                text: root.view.minutes;
+                editable: root.editable;
+                text-color: root.time-color;
+                k: root.k;
+                step(d) => {
+                    root.adjust(d * 60);
+                }
+            }
+            Text {
+                text: ":";
+                color: root.time-color;
+                font-family: "Consolas";
+                font-size: 24px * root.k;
+                vertical-alignment: center;
+            }
+            TimeCell {
+                text: root.view.seconds;
+                editable: root.editable;
+                text-color: root.time-color;
+                k: root.k;
+                step(d) => {
+                    root.adjust(d);
+                }
+            }
+        }
+
+        HorizontalLayout {
+            alignment: center;
+            spacing: 4px * root.k;
+
+            if root.view.phase == Phase.idle: Btn {
+                text: "시작";
+                accent: Palette.green;
+                enabled: root.view.can-run;
+                k: root.k;
+                clicked => {
+                    root.action(TimerAction.start);
+                }
+            }
+            if root.view.phase == Phase.running: Btn {
+                text: "중지";
+                accent: Palette.yellow;
+                k: root.k;
+                clicked => {
+                    root.action(TimerAction.stop);
+                }
+            }
+            if root.view.phase == Phase.paused: Btn {
+                text: "재개";
+                accent: Palette.green;
+                enabled: root.view.can-run;
+                k: root.k;
+                clicked => {
+                    root.action(TimerAction.resume);
+                }
+            }
+            if root.view.phase == Phase.finished: Btn {
+                text: "반복";
+                accent: Palette.green;
+                k: root.k;
+                clicked => {
+                    root.action(TimerAction.repeat);
+                }
+            }
+            if root.view.phase == Phase.paused || root.view.phase == Phase.finished: Btn {
+                text: "초기화";
+                accent: Palette.red;
+                k: root.k;
+                clicked => {
+                    root.action(TimerAction.reset);
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,260 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod config;
+mod platform;
+mod sound;
+mod timer;
+mod tray;
+
+slint::include_modules!();
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use slint::winit_030::winit;
+use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
+use windows_sys::Win32::Foundation::HWND;
+
+use config::{ConfigStore, TIMER_COUNT};
+use sound::{Effect, Sound};
+use timer::Countdown;
+
+/// ui/app.slint의 base-width/base-height와 같은 값 (창 생성 전 위치 계산용)
+const BASE_SIZE: (f32, f32) = (260.0, 180.0);
+const TICK: Duration = Duration::from_millis(100);
+/// 완료 카드 깜빡임 주기 = TICK × 5 = 0.5초
+const BLINK_TICKS: u32 = 5;
+/// 휠 조정 후 이 시간 동안 추가 조정이 없으면 config.toml 저장
+const SAVE_DELAY: Duration = Duration::from_millis(800);
+
+struct App {
+    timers: Vec<Countdown>,
+    store: ConfigStore,
+    sound: Sound,
+    views: Rc<VecModel<TimerView>>,
+    hwnd: Option<HWND>,
+    save_pending: bool,
+    blink_on: bool,
+    blink_ticks: u32,
+}
+
+impl App {
+    fn new(store: ConfigStore) -> Self {
+        let timers: Vec<Countdown> = store.config.timers.iter().map(|t| Countdown::new(t.seconds)).collect();
+        let sound = Sound::spawn(store.config.volume);
+        let mut app = Self {
+            timers,
+            store,
+            sound,
+            views: Rc::new(VecModel::default()),
+            hwnd: None,
+            save_pending: false,
+            blink_on: false,
+            blink_ticks: 0,
+        };
+        let now = Instant::now();
+        let views: Vec<TimerView> = (0..TIMER_COUNT).map(|i| app.view(i, now)).collect();
+        app.views = Rc::new(VecModel::from(views));
+        app
+    }
+
+    fn view(&self, i: usize, now: Instant) -> TimerView {
+        let t = &self.timers[i];
+        let (m, s) = timer::split_mm_ss(t.display_secs(now));
+        TimerView {
+            name: self.store.config.timers[i].name.as_str().into(),
+            minutes: format!("{m:02}").into(),
+            seconds: format!("{s:02}").into(),
+            phase: ui_phase(t.phase()),
+            can_run: t.can_run(now),
+        }
+    }
+
+    /// 상태를 화면·소리에 반영. 바뀐 카드만 다시 그린다.
+    fn sync(&mut self, ui: &AppWindow, now: Instant) {
+        for i in 0..TIMER_COUNT {
+            let view = self.view(i, now);
+            if self.views.row_data(i).as_ref() != Some(&view) {
+                self.views.set_row_data(i, view);
+            }
+        }
+
+        let any_finished = self.timers.iter().any(|t| t.phase() == timer::Phase::Finished);
+        self.sound.set_alarm(any_finished);
+
+        if any_finished {
+            self.blink_ticks += 1;
+            if self.blink_ticks >= BLINK_TICKS {
+                self.blink_ticks = 0;
+                self.blink_on = !self.blink_on;
+            }
+        } else {
+            self.blink_ticks = 0;
+            self.blink_on = false;
+        }
+        ui.set_blink(self.blink_on);
+    }
+
+    fn tick(&mut self, ui: &AppWindow) {
+        if self.hwnd.is_none() {
+            // winit 창은 이벤트 루프가 돈 뒤에 생기므로 처음 몇 틱 안에 잡는다.
+            if let Some(hwnd) = platform::hwnd_of(ui.window()) {
+                platform::make_overlay(hwnd);
+                self.hwnd = Some(hwnd);
+            }
+        }
+
+        let now = Instant::now();
+        let mut newly_finished = false;
+        for t in &mut self.timers {
+            newly_finished |= t.tick(now);
+        }
+        if newly_finished {
+            // 끝나는 순간 바로 눈에 띄게
+            self.blink_on = true;
+            self.blink_ticks = 0;
+        }
+        self.sync(ui, now);
+    }
+
+    fn on_action(&mut self, ui: &AppWindow, index: usize, action: timer::Action) {
+        let now = Instant::now();
+        if self.timers[index].apply(action, now) {
+            self.sound.effect(match action {
+                timer::Action::Start | timer::Action::Resume | timer::Action::Repeat => Effect::Rise,
+                timer::Action::Stop | timer::Action::Reset => Effect::Fall,
+            });
+            self.sync(ui, now);
+        }
+    }
+
+    /// 설정값이 바뀌어 저장이 필요하면 true
+    fn on_adjust(&mut self, ui: &AppWindow, index: usize, delta: i32) -> bool {
+        let now = Instant::now();
+        let Some(changed) = self.timers[index].adjust(delta, now) else {
+            return false;
+        };
+        self.sync(ui, now);
+        if changed == timer::Adjusted::Preset {
+            self.store.config.timers[index].seconds = self.timers[index].preset();
+            self.save_pending = true;
+            return true;
+        }
+        false
+    }
+
+    fn save_if_pending(&mut self) {
+        if self.save_pending {
+            self.save_pending = false;
+            let _ = self.store.save();
+        }
+    }
+}
+
+fn ui_phase(p: timer::Phase) -> Phase {
+    match p {
+        timer::Phase::Idle => Phase::Idle,
+        timer::Phase::Running => Phase::Running,
+        timer::Phase::Paused => Phase::Paused,
+        timer::Phase::Finished => Phase::Finished,
+    }
+}
+
+fn core_action(a: TimerAction) -> timer::Action {
+    match a {
+        TimerAction::Start => timer::Action::Start,
+        TimerAction::Stop => timer::Action::Stop,
+        TimerAction::Resume => timer::Action::Resume,
+        TimerAction::Reset => timer::Action::Reset,
+        TimerAction::Repeat => timer::Action::Repeat,
+    }
+}
+
+fn select_backend() -> Result<(), slint::PlatformError> {
+    let (x, y) = platform::initial_position(BASE_SIZE.0, BASE_SIZE.1);
+    slint::BackendSelector::new()
+        .backend_name("winit".into())
+        .renderer_name("software".into())
+        .with_winit_window_attributes_hook(move |attrs| {
+            use winit::platform::windows::WindowAttributesExtWindows;
+            attrs
+                // 처음 뜰 때도 활성화하지 않는다 (게임 포커스 유지)
+                .with_active(false)
+                .with_skip_taskbar(true)
+                .with_position(winit::dpi::PhysicalPosition::new(x, y))
+        })
+        .select()
+}
+
+fn main() -> Result<(), slint::PlatformError> {
+    if !platform::acquire_single_instance() {
+        return Ok(());
+    }
+
+    select_backend()?;
+    let ui = AppWindow::new()?;
+    let store = ConfigStore::load_beside_exe();
+    if let Some(problem) = &store.problem {
+        ui.set_notice(problem.as_str().into());
+    }
+
+    let app = Rc::new(RefCell::new(App::new(store)));
+    ui.set_timers(ModelRc::from(app.borrow().views.clone()));
+
+    let save_timer = Rc::new(Timer::default());
+
+    ui.on_action({
+        let (app, ui_weak) = (app.clone(), ui.as_weak());
+        move |index, action| {
+            if let Some(ui) = ui_weak.upgrade() {
+                app.borrow_mut().on_action(&ui, index as usize, core_action(action));
+            }
+        }
+    });
+
+    ui.on_adjust({
+        let (app, ui_weak, save_timer) = (app.clone(), ui.as_weak(), save_timer.clone());
+        move |index, delta| {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            if app.borrow_mut().on_adjust(&ui, index as usize, delta) {
+                let app = app.clone();
+                save_timer.start(TimerMode::SingleShot, SAVE_DELAY, move || app.borrow_mut().save_if_pending());
+            }
+        }
+    });
+
+    let chrome = ui.global::<Chrome>();
+    // 드래그 시작만 Slint에서 받고, 이후 추적·종료는 Win32 서브클래스가 처리한다
+    // (커서가 창 밖으로 나가도 끊기지 않게).
+    chrome.on_drag_start({
+        let (app, ui_weak) = (app.clone(), ui.as_weak());
+        move |kind| {
+            let (Some(ui), Some(hwnd)) = (ui_weak.upgrade(), app.borrow().hwnd) else { return };
+            platform::begin_drag(hwnd, kind, (ui.get_floor_width(), ui.get_floor_height()));
+        }
+    });
+    chrome.on_close(|| {
+        let _ = slint::quit_event_loop();
+    });
+
+    let tick_timer = Timer::default();
+    let start_ticking = {
+        let (app, ui_weak) = (app.clone(), ui.as_weak());
+        move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                app.borrow_mut().tick(&ui);
+            }
+        }
+    };
+    tick_timer.start(TimerMode::Repeated, TICK, start_ticking.clone());
+    Timer::single_shot(Duration::ZERO, start_ticking);
+
+    let _tray = tray::install();
+
+    ui.show()?;
+    slint::run_event_loop()?;
+
+    app.borrow_mut().save_if_pending();
+    Ok(())
+}

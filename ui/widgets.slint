@@ -1,0 +1,104 @@
+import { Palette } from "palette.slint";
+
+export enum DragKind { move, resize-nw, resize-ne, resize-sw, resize-se }
+
+// 창 이동/크기 조절/닫기는 Rust(Win32)에서 처리한다. 어떤 컴포넌트든 이 전역을 통해 요청한다.
+export global Chrome {
+    // 왼쪽 버튼을 누른 순간만 알린다. 이후 마우스 추적과 종료(버튼 놓음)는 Win32 쪽에서 한다.
+    callback drag-start(DragKind);
+    callback close();
+}
+
+// 왼쪽 버튼으로 누른 채 움직이면 창을 이동/크기 조절하는 영역.
+export component DragArea inherits TouchArea {
+    in property <DragKind> kind: DragKind.move;
+
+    pointer-event(e) => {
+        if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+            Chrome.drag-start(root.kind);
+        }
+    }
+}
+
+export component Btn inherits Rectangle {
+    in property <string> text;
+    in property <color> accent: Palette.text;
+    in property <bool> enabled: true;
+    in property <float> k: 1;
+    callback clicked;
+
+    height: 18px * root.k;
+    min-width: 40px * root.k;
+    border-radius: 4px * root.k;
+    background: !root.enabled ? Palette.surface0
+        : ta.pressed ? Palette.overlay0
+        : ta.has-hover ? Palette.surface2
+        : Palette.surface1;
+
+    HorizontalLayout {
+        padding-left: 8px * root.k;
+        padding-right: 8px * root.k;
+        Text {
+            text: root.text;
+            color: root.enabled ? root.accent : Palette.overlay0;
+            font-size: 11px * root.k;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// 분 또는 초 한 칸. 편집 가능할 때 휠 한 칸마다 step(+1/-1)을 낸다.
+export component TimeCell inherits Rectangle {
+    in property <string> text;
+    in property <bool> editable;
+    in property <color> text-color: Palette.text;
+    in property <float> k: 1;
+    callback step(int);
+
+    // 고해상도 휠/터치패드 대비: 한 칸(60px) 분량이 모일 때마다 한 단계씩.
+    property <length> notch: 60px;
+    property <length> acc: 0px;
+
+    border-radius: 3px * root.k;
+    background: root.editable && ta.has-hover ? Palette.surface1 : transparent;
+
+    HorizontalLayout {
+        padding-left: 2px * root.k;
+        padding-right: 2px * root.k;
+        Text {
+            text: root.text;
+            color: root.text-color;
+            font-family: "Consolas";
+            font-size: 24px * root.k;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := DragArea {
+        mouse-cursor: root.editable ? MouseCursor.ns-resize : MouseCursor.default;
+        scroll-event(e) => {
+            if !root.editable {
+                root.acc = 0px;
+                return reject;
+            }
+            root.acc += e.delta-y;
+            if root.acc >= root.notch {
+                root.acc -= root.notch;
+                root.step(1);
+            } else if root.acc <= -root.notch {
+                root.acc += root.notch;
+                root.step(-1);
+            }
+            accept
+        }
+    }
+}

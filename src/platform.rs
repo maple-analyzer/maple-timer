@@ -1,0 +1,213 @@
+//! Win32 전용 처리: 포커스를 뺏지 않는 항상-위 창, 직접 구현한 이동/크기 조절, 단일 인스턴스.
+//!
+//! 이 프로그램은 자기 창의 스타일만 바꾼다. 다른 프로세스(게임)에는 어떤 접근도 하지 않는다.
+
+use std::cell::Cell;
+use std::ffi::c_void;
+
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use windows_sys::Win32::Foundation::{
+    ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+};
+use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, MA_NOACTIVATE,
+    SPI_GETWORKAREA, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, WM_CAPTURECHANGED, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_STYLECHANGING, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW,
+};
+use windows_sys::w;
+
+use crate::DragKind;
+
+/// 항상 유지해야 하는 확장 스타일:
+/// - NOACTIVATE: 클릭해도 활성화(포커스 이동)되지 않음
+/// - TOOLWINDOW: 작업표시줄·Alt+Tab에 나오지 않음
+const FORCED_EX_STYLE: u32 = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+/// 화면 가장자리와의 여백 (96 DPI 기준 px)
+const SCREEN_MARGIN: i32 = 8;
+const SUBCLASS_ID: usize = 1;
+
+pub fn hwnd_of(window: &slint::Window) -> Option<HWND> {
+    let handle = window.window_handle();
+    match handle.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(h) => Some(h.hwnd.get() as HWND),
+        _ => None,
+    }
+}
+
+/// 창을 '포커스 안 뺏는 항상-위 오버레이'로 만들고 화면 우하단(작업 영역 기준)에 둔다.
+pub fn make_overlay(hwnd: HWND) {
+    unsafe {
+        // winit은 창 상태가 바뀔 때 확장 스타일을 통째로 다시 쓴다.
+        // 서브클래스에서 그 변경을 가로채 필요한 비트를 항상 유지한다.
+        SetWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID, 0);
+
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, with_forced_bits(ex) as isize);
+
+        let (x, y) = bottom_right_position(hwnd);
+        SetWindowPos(hwnd, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
+}
+
+/// 창이 만들어지기 전에 쓸 대략적인 우하단 위치 (첫 화면이 엉뚱한 곳에 깜빡이지 않게).
+pub fn initial_position(logical_w: f32, logical_h: f32) -> (i32, i32) {
+    let scale = unsafe { GetDpiForSystem() } as f32 / 96.0;
+    let w = (logical_w * scale).round() as i32;
+    let h = (logical_h * scale).round() as i32;
+    let m = (SCREEN_MARGIN as f32 * scale).round() as i32;
+    let area = work_area();
+    (area.right - w - m, area.bottom - h - m)
+}
+
+fn bottom_right_position(hwnd: HWND) -> (i32, i32) {
+    let rect = window_rect(hwnd);
+    let m = scaled(hwnd, SCREEN_MARGIN);
+    let area = work_area();
+    (area.right - (rect.right - rect.left) - m, area.bottom - (rect.bottom - rect.top) - m)
+}
+
+fn with_forced_bits(ex: u32) -> u32 {
+    (ex | FORCED_EX_STYLE) & !WS_EX_APPWINDOW
+}
+
+unsafe extern "system" fn subclass_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    match msg {
+        WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
+        WM_STYLECHANGING if wparam as i32 == GWL_EXSTYLE => {
+            let ss = unsafe { &mut *(lparam as *mut STYLESTRUCT) };
+            ss.styleNew = with_forced_bits(ss.styleNew);
+        }
+        // winit이 버튼을 누를 때 마우스를 캡처하므로, 커서가 창 밖으로 나가도 이 메시지는 계속 온다.
+        WM_MOUSEMOVE => {
+            if let Some(drag) = ACTIVE_DRAG.get() {
+                drag.update(hwnd);
+            }
+        }
+        WM_LBUTTONUP | WM_CAPTURECHANGED => ACTIVE_DRAG.set(None),
+        _ => {}
+    }
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
+thread_local! {
+    static ACTIVE_DRAG: Cell<Option<WindowDrag>> = const { Cell::new(None) };
+}
+
+/// 왼쪽 버튼을 누른 순간 호출. 버튼을 놓을 때까지 서브클래스가 창을 움직인다.
+/// `min_logical`: 최소 크기 (논리 px)
+pub fn begin_drag(hwnd: HWND, kind: DragKind, min_logical: (f32, f32)) {
+    let min_size = (scaled(hwnd, min_logical.0.round() as i32), scaled(hwnd, min_logical.1.round() as i32));
+    ACTIVE_DRAG.set(Some(WindowDrag { kind, start_cursor: cursor_pos(), start_rect: window_rect(hwnd), min_size }));
+}
+
+/// 마우스로 창 이동/크기 조절. Windows 기본 이동 루프는 창을 활성화할 수 있어서 직접 계산한다.
+#[derive(Clone, Copy)]
+struct WindowDrag {
+    kind: DragKind,
+    start_cursor: POINT,
+    start_rect: RECT,
+    /// 최소 크기 (물리 px)
+    min_size: (i32, i32),
+}
+
+impl WindowDrag {
+    fn update(&self, hwnd: HWND) {
+        let c = cursor_pos();
+        let (dx, dy) = (c.x - self.start_cursor.x, c.y - self.start_cursor.y);
+        let r = self.start_rect;
+        let (min_w, min_h) = self.min_size;
+
+        // 움직이는 변만 커서를 따라가고 반대편 변은 고정
+        let (mut left, mut top, mut right, mut bottom) = (r.left, r.top, r.right, r.bottom);
+        match self.kind {
+            DragKind::Move => {
+                unsafe {
+                    SetWindowPos(
+                        hwnd,
+                        std::ptr::null_mut(),
+                        r.left + dx,
+                        r.top + dy,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+                return;
+            }
+            DragKind::ResizeNw => {
+                left = (r.left + dx).min(r.right - min_w);
+                top = (r.top + dy).min(r.bottom - min_h);
+            }
+            DragKind::ResizeNe => {
+                right = (r.right + dx).max(r.left + min_w);
+                top = (r.top + dy).min(r.bottom - min_h);
+            }
+            DragKind::ResizeSw => {
+                left = (r.left + dx).min(r.right - min_w);
+                bottom = (r.bottom + dy).max(r.top + min_h);
+            }
+            DragKind::ResizeSe => {
+                right = (r.right + dx).max(r.left + min_w);
+                bottom = (r.bottom + dy).max(r.top + min_h);
+            }
+        }
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                left,
+                top,
+                right - left,
+                bottom - top,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
+/// 이미 실행 중이면 false. 뮤텍스 핸들은 프로세스가 끝날 때까지 일부러 닫지 않는다.
+pub fn acquire_single_instance() -> bool {
+    unsafe {
+        let handle = CreateMutexW(std::ptr::null(), 1, w!("Local\\MapleComplexAlarm_SingleInstance_v1"));
+        if handle.is_null() {
+            return true; // 확인할 수 없으면 실행은 허용
+        }
+        GetLastError() != ERROR_ALREADY_EXISTS
+    }
+}
+
+fn scaled(hwnd: HWND, px: i32) -> i32 {
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    let dpi = if dpi == 0 { 96 } else { dpi as i32 };
+    px * dpi / 96
+}
+
+fn cursor_pos() -> POINT {
+    let mut p = POINT { x: 0, y: 0 };
+    unsafe { GetCursorPos(&mut p) };
+    p
+}
+
+fn window_rect(hwnd: HWND) -> RECT {
+    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    unsafe { GetWindowRect(hwnd, &mut r) };
+    r
+}
+
+fn work_area() -> RECT {
+    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut r as *mut RECT as *mut c_void, 0) };
+    r
+}

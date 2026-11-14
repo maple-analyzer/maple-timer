@@ -1,0 +1,140 @@
+import { Palette } from "palette.slint";
+import { Chrome, DragArea, DragKind } from "widgets.slint";
+import { TimerCard, TimerView, Phase, TimerAction } from "timer_card.slint";
+
+export { Chrome, DragKind, TimerView, Phase, TimerAction }
+
+export component AppWindow inherits Window {
+    // 기준 크기. 창 크기에 비례해 글자/여백이 커지고 작아진다 (k).
+    out property <length> base-width: 260px;
+    out property <length> base-height: 180px;
+    out property <length> floor-width: 180px;
+    out property <length> floor-height: 125px;
+
+    in property <[TimerView]> timers;
+    in property <bool> blink;
+    in property <string> notice;
+
+    callback action(int, TimerAction);
+    callback adjust(int, int);
+
+    title: "Maple Complex Alarm";
+    no-frame: true;
+    always-on-top: true;
+    background: Palette.crust;
+    default-font-family: "Malgun Gothic";
+    preferred-width: root.base-width;
+    preferred-height: root.base-height;
+    min-width: root.floor-width;
+    min-height: root.floor-height;
+
+    // k를 바인딩으로 두면 (창 크기 → k → 글자 크기 → 레이아웃 → 창 크기) 루프가 생겨서,
+    // 크기가 바뀔 때만 다시 계산한다.
+    property <float> k: 1;
+    property <length> grip: 7px;
+
+    pure function fit-scale() -> float {
+        min(root.width / root.base-width, root.height / root.base-height)
+    }
+    init => { root.k = root.fit-scale(); }
+    changed width => { root.k = root.fit-scale(); }
+    changed height => { root.k = root.fit-scale(); }
+
+    // 맨 아래: 빈 곳 어디를 잡아도 창 이동
+    DragArea { }
+
+    VerticalLayout {
+        // 제목줄
+        Rectangle {
+            height: 20px * root.k;
+            background: Palette.mantle;
+            HorizontalLayout {
+                padding-left: 8px * root.k;
+                Text {
+                    text: root.notice != "" ? root.notice : root.title;
+                    color: root.notice != "" ? Palette.peach : Palette.subtext0;
+                    font-size: 11px * root.k;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                close := Rectangle {
+                    width: 30px * root.k;
+                    background: close-ta.pressed ? Palette.maroon : close-ta.has-hover ? Palette.red : transparent;
+                    Text {
+                        text: "×";
+                        color: close-ta.has-hover ? Palette.crust : Palette.subtext0;
+                        font-size: 15px * root.k;
+                    }
+                    close-ta := TouchArea {
+                        clicked => {
+                            Chrome.close();
+                        }
+                    }
+                }
+            }
+        }
+
+        GridLayout {
+            padding: 4px * root.k;
+            spacing: 4px * root.k;
+            Row {
+                TimerCard {
+                    view: root.timers[0];
+                    blink: root.blink;
+                    k: root.k;
+                    action(a) => { root.action(0, a); }
+                    adjust(d) => { root.adjust(0, d); }
+                }
+                TimerCard {
+                    view: root.timers[1];
+                    blink: root.blink;
+                    k: root.k;
+                    action(a) => { root.action(1, a); }
+                    adjust(d) => { root.adjust(1, d); }
+                }
+            }
+            Row {
+                TimerCard {
+                    view: root.timers[2];
+                    blink: root.blink;
+                    k: root.k;
+                    action(a) => { root.action(2, a); }
+                    adjust(d) => { root.adjust(2, d); }
+                }
+                TimerCard {
+                    view: root.timers[3];
+                    blink: root.blink;
+                    k: root.k;
+                    action(a) => { root.action(3, a); }
+                    adjust(d) => { root.adjust(3, d); }
+                }
+            }
+        }
+    }
+
+    // 맨 위: 네 모서리 크기 조절 손잡이
+    DragArea {
+        kind: DragKind.resize-nw;
+        x: 0; y: 0;
+        width: root.grip; height: root.grip;
+        mouse-cursor: MouseCursor.nwse-resize;
+    }
+    DragArea {
+        kind: DragKind.resize-ne;
+        x: root.width - root.grip; y: 0;
+        width: root.grip; height: root.grip;
+        mouse-cursor: MouseCursor.nesw-resize;
+    }
+    DragArea {
+        kind: DragKind.resize-sw;
+        x: 0; y: root.height - root.grip;
+        width: root.grip; height: root.grip;
+        mouse-cursor: MouseCursor.nesw-resize;
+    }
+    DragArea {
+        kind: DragKind.resize-se;
+        x: root.width - root.grip; y: root.height - root.grip;
+        width: root.grip; height: root.grip;
+        mouse-cursor: MouseCursor.nwse-resize;
+    }
+}
