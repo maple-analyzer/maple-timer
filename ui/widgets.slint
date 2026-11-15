@@ -44,9 +44,13 @@ export component InkText inherits Rectangle {
     preferred-width: label.preferred-width;
     min-height: label.preferred-height;
     preferred-height: label.preferred-height;
+    // 레이아웃 안에서 남는 세로 공간을 차지하지 않게 (일반 Text와 같은 동작)
+    vertical-stretch: 0;
 
     label := Text {
         y: (root.height - self.height) / 2 + root.font-size * Fonts.malgun-ink-shift;
+        // 보정값(Fonts.malgun-ink-shift)을 잰 글꼴을 여기서 직접 지정해, 값과 글꼴이 항상 같이 다니게 한다
+        font-family: "Malgun Gothic";
         width: 100%;
         height: self.preferred-height;
         text: root.text;
