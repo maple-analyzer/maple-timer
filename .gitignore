@@ -1,6 +1,25 @@
+# Rust build output
 /target
+**/*.rs.bk
+*.pdb
+
+# 앱이 실행 중 만드는 사용자 설정 (개인별)
 config.toml
 *.toml.tmp
 
 # 참고용 별도 저장소 (자체 .git 보유)
 /ref/
+
+# Editors / IDEs
+.vscode/
+.idea/
+*.swp
+*~
+
+# OS
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Claude Code 개인 설정
+.claude/settings.local.json
