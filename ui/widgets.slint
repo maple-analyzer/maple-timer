@@ -26,6 +26,7 @@ export component DragArea inherits TouchArea {
 export global Fonts {
     // 맑은 고딕 (hhea 위 2229 / 아래 495, 단위 2048): 칸 중심은 기준선 위 867,
     // 한글 잉크(-180~1749)의 중심은 기준선 위 785 → 잉크가 0.04em 아래 → 올린다.
+    out property <string> malgun-family: "Malgun Gothic";
     out property <float> malgun-ink-shift: -0.04;
     // Consolas 숫자 (hhea 위 0.743em / 아래 0.257em, 숫자 높이 0.638em):
     // 숫자 중심이 칸 중심보다 (0.257 + 0.638 - 0.743) / 2 ≈ 0.076em 위 → 내린다.
@@ -49,8 +50,8 @@ export component InkText inherits Rectangle {
 
     label := Text {
         y: (root.height - self.height) / 2 + root.font-size * Fonts.malgun-ink-shift;
-        // 보정값(Fonts.malgun-ink-shift)을 잰 글꼴을 여기서 직접 지정해, 값과 글꼴이 항상 같이 다니게 한다
-        font-family: "Malgun Gothic";
+        // 보정값을 잰 글꼴을 직접 지정해, 값과 글꼴이 항상 같이 다니게 한다 (둘 다 Fonts에 있음)
+        font-family: Fonts.malgun-family;
         width: 100%;
         height: self.preferred-height;
         text: root.text;

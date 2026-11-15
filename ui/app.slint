@@ -1,5 +1,5 @@
 import { Palette } from "palette.slint";
-import { CheckChip, Chrome, DragArea, DragKind, InkText } from "widgets.slint";
+import { CheckChip, Chrome, DragArea, DragKind, Fonts, InkText } from "widgets.slint";
 import { TimerCard, TimerView, Phase, TimerAction } from "timer_card.slint";
 
 export { Chrome, DragKind, TimerView, Phase, TimerAction }
@@ -25,7 +25,7 @@ export component AppWindow inherits Window {
     no-frame: true;
     always-on-top: true;
     background: Palette.crust;
-    default-font-family: "Malgun Gothic";
+    default-font-family: Fonts.malgun-family;
     preferred-width: root.base-width;
     preferred-height: root.base-height;
     min-width: root.floor-width;
