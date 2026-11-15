@@ -20,6 +20,43 @@ export component DragArea inherits TouchArea {
     }
 }
 
+// 글꼴별 '잉크 중심' 보정값 (em 단위, +는 아래로). 글자 칸 중심과 실제로 그려진 글자의 중심이 달라서,
+// 칸 가운데에 두면 글자가 한쪽으로 쏠려 보이는 것을 바로잡는다.
+// Slint는 글자 칸 높이를 ascent - descent로 잡고 line gap은 쓰지 않는다 (i-slint-core textlayout/sharedparley.rs).
+export global Fonts {
+    // 맑은 고딕 (hhea 위 2229 / 아래 495, 단위 2048): 칸 중심은 기준선 위 867,
+    // 한글 잉크(-180~1749)의 중심은 기준선 위 785 → 잉크가 0.04em 아래 → 올린다.
+    out property <float> malgun-ink-shift: -0.04;
+    // Consolas 숫자 (hhea 위 0.743em / 아래 0.257em, 숫자 높이 0.638em):
+    // 숫자 중심이 칸 중심보다 (0.257 + 0.638 - 0.743) / 2 ≈ 0.076em 위 → 내린다.
+    out property <float> consolas-digit-shift: 0.076;
+}
+
+// 기본 글꼴(맑은 고딕) 글자. 어떤 높이의 칸에 두어도 잉크 중심이 칸 한가운데에 온다.
+// 레이아웃 안에서도, 고정 좌표로도 쓸 수 있다. 폭이 모자라면 줄임표(…).
+export component InkText inherits Rectangle {
+    in property <string> text;
+    in property <color> text-color: Palette.text;
+    in property <length> font-size: 11px;
+    in property <TextHorizontalAlignment> horizontal-alignment: left;
+
+    min-width: 0px;
+    preferred-width: label.preferred-width;
+    min-height: label.preferred-height;
+    preferred-height: label.preferred-height;
+
+    label := Text {
+        y: (root.height - self.height) / 2 + root.font-size * Fonts.malgun-ink-shift;
+        width: 100%;
+        height: self.preferred-height;
+        text: root.text;
+        color: root.text-color;
+        font-size: root.font-size;
+        horizontal-alignment: root.horizontal-alignment;
+        overflow: elide;
+    }
+}
+
 // 버튼. 폭은 글자 길이와 무관하게 쓰는 쪽에서 정한다 (상태가 바뀌어도 크기가 흔들리지 않게).
 export component Btn inherits Rectangle {
     in property <string> text;
@@ -35,15 +72,13 @@ export component Btn inherits Rectangle {
         : ta.has-hover ? Palette.surface2
         : Palette.surface1;
 
-    Text {
+    InkText {
         width: 100%;
         height: 100%;
         text: root.text;
-        color: root.enabled ? root.accent : Palette.overlay0;
+        text-color: root.enabled ? root.accent : Palette.overlay0;
         font-size: 11px * root.k;
         horizontal-alignment: center;
-        vertical-alignment: center;
-        overflow: clip;
     }
 
     ta := TouchArea {
@@ -55,11 +90,8 @@ export component Btn inherits Rectangle {
     }
 }
 
-// Consolas 큰 글자 (분/초 숫자와 가운데 콜론).
-// Consolas는 글자 칸 아래쪽에 소문자 꼬리(g, y)용 공간이 있어서 숫자만 쓰면 위로 쏠려 보인다.
-// 줄 높이 = 위 0.743em + 아래 0.257em (hhea), 숫자 높이 = 0.638em (cap height) 이므로
-// 숫자 중심이 칸 중심보다 (0.257 + 0.638 - 0.743) / 2 ≈ 0.076em 위에 있다 → 그만큼 내린다.
-// (Slint는 줄 높이를 ascent - descent로 잡고 line gap은 쓰지 않음: i-slint-core textlayout/sharedparley.rs)
+// Consolas 큰 글자 (분/초 숫자와 가운데 콜론). 폭은 글자에 딱 맞고, 숫자가 칸 세로 가운데에 온다.
+// Consolas는 글자 칸 아래쪽에 소문자 꼬리(g, y)용 공간이 있어서 그대로 두면 숫자가 위로 쏠려 보인다 (Fonts 참고).
 export component BigText inherits Rectangle {
     in property <string> text;
     in property <color> text-color: Palette.text;
@@ -71,7 +103,7 @@ export component BigText inherits Rectangle {
 
     label := Text {
         x: root.side-padding;
-        y: root.font-size * 0.076;
+        y: root.font-size * Fonts.consolas-digit-shift;
         width: self.preferred-width;
         height: self.preferred-height;
         text: root.text;
@@ -162,9 +194,7 @@ export component TimeCell inherits Rectangle {
 
 // 작은 체크 칸 + 글자. 누르면 toggled (상태는 바깥에서 관리).
 // 크기는 쓰는 쪽이 정하고, 안쪽도 고정 좌표라서 마우스를 올려도 아무것도 움직이지 않는다.
-// 세로 정렬: 체크 칸은 도형 중심, 글자는 '잉크' 중심을 칸 한가운데에 맞춘다.
-//   맑은 고딕(hhea 위 2229 / 아래 495, 단위 2048)의 글자 칸 중심은 기준선 위 867인데,
-//   한글 잉크(-180~1749)의 중심은 기준선 위 785 → 잉크가 0.04em 아래에 있다. 그만큼 올린다.
+// 세로 정렬: 체크 칸은 도형 중심, 글자는 잉크 중심(InkText)을 칸 한가운데에 맞춘다.
 export component CheckChip inherits Rectangle {
     in property <string> text;
     in property <bool> checked;
@@ -173,12 +203,11 @@ export component CheckChip inherits Rectangle {
     out property <bool> has-hover: ta.has-hover;
 
     property <length> box: 9px * root.k;
-    property <length> label-size: 10px * root.k;
 
     border-radius: 3px * root.k;
     background: ta.has-hover ? Palette.surface0 : transparent;
 
-    Rectangle {
+    box-rect := Rectangle {
         x: 5px * root.k;
         // 물리 픽셀 경계에 맞추지 않으면 테두리가 번져서 한쪽으로 쏠려 보인다
         y: round((root.height - self.height) / 2 / 1phx) * 1phx;
@@ -200,15 +229,13 @@ export component CheckChip inherits Rectangle {
         }
     }
 
-    Text {
-        x: 5px * root.k + root.box + 4px * root.k;
-        y: (root.height - self.height) / 2 - root.label-size * 0.04;
+    InkText {
+        x: box-rect.x + box-rect.width + 4px * root.k;
         width: max(0px, root.width - self.x);
-        height: self.preferred-height;
+        height: root.height;
         text: root.text;
-        color: root.checked ? Palette.mauve : Palette.overlay1;
-        font-size: root.label-size;
-        overflow: clip;
+        text-color: root.checked ? Palette.mauve : Palette.overlay1;
+        font-size: 10px * root.k;
     }
 
     ta := TouchArea {

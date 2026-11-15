@@ -1,5 +1,5 @@
 import { Palette } from "palette.slint";
-import { BigText, Btn, TimeCell } from "widgets.slint";
+import { BigText, Btn, InkText, TimeCell } from "widgets.slint";
 
 export enum Phase { idle, running, paused, finished }
 export enum TimerAction { start, stop, resume, reset, repeat }
@@ -46,12 +46,11 @@ export component TimerCard inherits Rectangle {
         spacing: 1px * root.k;
         alignment: center;
 
-        Text {
+        InkText {
             text: root.view.name;
-            color: root.flashing ? Palette.crust : Palette.subtext0;
+            text-color: root.flashing ? Palette.crust : Palette.subtext0;
             font-size: 11px * root.k;
             horizontal-alignment: center;
-            overflow: elide;
         }
 
         HorizontalLayout {

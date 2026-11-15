@@ -1,5 +1,5 @@
 import { Palette } from "palette.slint";
-import { CheckChip, Chrome, DragArea, DragKind } from "widgets.slint";
+import { CheckChip, Chrome, DragArea, DragKind, InkText } from "widgets.slint";
 import { TimerCard, TimerView, Phase, TimerAction } from "timer_card.slint";
 
 export { Chrome, DragKind, TimerView, Phase, TimerAction }
@@ -66,31 +66,24 @@ export component AppWindow inherits Window {
         height: root.bar-h;
         background: Palette.mantle;
 
-        property <length> close-w: 30px * root.k;
-        property <length> chip-w: 62px * root.k;
-        property <length> title-size: 11px * root.k;
-
-        title-text := Text {
+        InkText {
             x: 8px * root.k;
-            // 맑은 고딕 한글은 글자 칸 중심보다 0.04em 아래에 그려진다 → 그만큼 올린다 (widgets.slint CheckChip 참고)
-            y: (parent.height - self.height) / 2 - parent.title-size * 0.04;
             width: max(0px, vip-chip.x - self.x - 4px * root.k);
-            height: self.preferred-height;
+            height: parent.height;
             text: root.notice != "" ? root.notice
                 : vip-chip.has-hover ? "룬 시작·반복 때 VIP 알림"
                 : root.title;
-            color: root.notice != "" ? Palette.peach
+            text-color: root.notice != "" ? Palette.peach
                 : vip-chip.has-hover ? Palette.mauve
                 : Palette.subtext0;
-            font-size: parent.title-size;
-            overflow: elide;
+            font-size: 11px * root.k;
         }
 
         vip-chip := CheckChip {
             x: close.x - self.width;
             y: 2px * root.k;
-            width: parent.chip-w;
-            height: parent.height - 4px * root.k;
+            width: 62px * root.k;
+            height: parent.height - 2 * self.y;
             text: "VIP 자동";
             checked: root.vip-auto;
             k: root.k;
@@ -102,17 +95,16 @@ export component AppWindow inherits Window {
         close := Rectangle {
             x: parent.width - self.width;
             y: 0;
-            width: parent.close-w;
+            width: 30px * root.k;
             height: parent.height;
             background: close-ta.pressed ? Palette.maroon : close-ta.has-hover ? Palette.red : transparent;
 
             // ×는 글자 대신 선 두 개로 그린다: 글꼴의 × 글리프는 칸 중심보다 0.12em 아래에 있어서 어긋나 보였다.
-            property <length> mark: 8px * root.k;
             Path {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
-                width: parent.mark;
-                height: parent.mark;
+                width: 8px * root.k;
+                height: self.width;
                 viewbox-width: 10;
                 viewbox-height: 10;
                 commands: "M 1 1 L 9 9 M 9 1 L 1 9";
