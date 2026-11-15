@@ -1,4 +1,4 @@
-# maple-complex-alarm (메이플 재획용 타이머)
+# maple-timer (메이플 재획용 타이머)
 
 MapleStory 보조용 2×2 독립 타이머 (Rust + Slint, Windows 전용).
 
@@ -14,11 +14,17 @@ MapleStory 보조용 2×2 독립 타이머 (Rust + Slint, Windows 전용).
 ## 빌드
 
 ```powershell
-cargo build --release      # → target\release\maple-complex-alarm.exe (실행 중이면 먼저 종료)
+cargo build --release      # → target\release\maple-timer.exe (실행 중이면 먼저 종료)
 cargo test                 # 타이머 상태머신 / 설정 파일 / 크기 계산 테스트
 ```
 
 디버그 빌드는 콘솔 창이 함께 뜨고, 릴리스 빌드는 뜨지 않는다.
+
+## 릴리스
+
+`Cargo.toml`의 `version`을 올려서 main에 push하면 GitHub Actions(`.github/workflows/release.yml`)가
+테스트·릴리스 빌드 후 `v{version}` 초안을 만들고 `maple-timer.exe`를 첨부한다.
+초안이 있는 상태에서 다시 push하면 exe만 최신 커밋 빌드로 교체된다. 게시는 패치노트 확인 후 수동.
 
 ## 동작
 
