@@ -161,6 +161,10 @@ export component TimeCell inherits Rectangle {
 }
 
 // 작은 체크 칸 + 글자. 누르면 toggled (상태는 바깥에서 관리).
+// 크기는 쓰는 쪽이 정하고, 안쪽도 고정 좌표라서 마우스를 올려도 아무것도 움직이지 않는다.
+// 세로 정렬: 체크 칸은 도형 중심, 글자는 '잉크' 중심을 칸 한가운데에 맞춘다.
+//   맑은 고딕(hhea 위 2229 / 아래 495, 단위 2048)의 글자 칸 중심은 기준선 위 867인데,
+//   한글 잉크(-180~1749)의 중심은 기준선 위 785 → 잉크가 0.04em 아래에 있다. 그만큼 올린다.
 export component CheckChip inherits Rectangle {
     in property <string> text;
     in property <bool> checked;
@@ -169,43 +173,42 @@ export component CheckChip inherits Rectangle {
     out property <bool> has-hover: ta.has-hover;
 
     property <length> box: 9px * root.k;
+    property <length> label-size: 10px * root.k;
 
     border-radius: 3px * root.k;
     background: ta.has-hover ? Palette.surface0 : transparent;
 
-    HorizontalLayout {
-        padding-left: 4px * root.k;
-        padding-right: 4px * root.k;
-        spacing: 3px * root.k;
-        alignment: center;
+    Rectangle {
+        x: 5px * root.k;
+        // 물리 픽셀 경계에 맞추지 않으면 테두리가 번져서 한쪽으로 쏠려 보인다
+        y: round((root.height - self.height) / 2 / 1phx) * 1phx;
+        width: root.box;
+        height: root.box;
+        border-radius: 2px * root.k;
+        border-width: max(1px, 1px * root.k);
+        border-color: root.checked ? Palette.mauve : Palette.overlay0;
+        background: root.checked ? Palette.mauve : transparent;
+        if root.checked: Path {
+            width: 100%;
+            height: 100%;
+            viewbox-width: 10;
+            viewbox-height: 10;
+            commands: "M 2 5.2 L 4.2 7.4 L 8 2.8";
+            stroke: Palette.crust;
+            stroke-width: max(1px, 1.4px * root.k);
+            fill: transparent;
+        }
+    }
 
-        VerticalLayout {
-            alignment: center;
-            Rectangle {
-                width: root.box;
-                height: root.box;
-                border-radius: 2px * root.k;
-                border-width: max(1px, 1px * root.k);
-                border-color: root.checked ? Palette.mauve : Palette.overlay0;
-                background: root.checked ? Palette.mauve : transparent;
-                if root.checked: Path {
-                    width: 100%;
-                    height: 100%;
-                    viewbox-width: 10;
-                    viewbox-height: 10;
-                    commands: "M 2 5.2 L 4.2 7.4 L 8 2.8";
-                    stroke: Palette.crust;
-                    stroke-width: max(1px, 1.4px * root.k);
-                    fill: transparent;
-                }
-            }
-        }
-        Text {
-            text: root.text;
-            color: root.checked ? Palette.mauve : Palette.overlay1;
-            font-size: 10px * root.k;
-            vertical-alignment: center;
-        }
+    Text {
+        x: 5px * root.k + root.box + 4px * root.k;
+        y: (root.height - self.height) / 2 - root.label-size * 0.04;
+        width: max(0px, root.width - self.x);
+        height: self.preferred-height;
+        text: root.text;
+        color: root.checked ? Palette.mauve : Palette.overlay1;
+        font-size: root.label-size;
+        overflow: clip;
     }
 
     ta := TouchArea {

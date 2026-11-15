@@ -56,7 +56,9 @@ export component AppWindow inherits Window {
     // 맨 아래: 빈 곳 어디를 잡아도 창 이동
     DragArea { }
 
-    // 제목줄
+    // 제목줄. 모든 요소를 고정 좌표로 둔다: 제목 글자가 바뀌어도(마우스 올림 안내) 체크 칸·×가 움직이지 않게.
+    // (예전에는 안내 문구가 길어지면 체크 칸이 밀려 → 마우스가 벗어나 → 원래대로 → 다시 올라감, 이 반복으로 깜빡였다)
+    // 세로 기준선은 제목줄 한가운데: 글자는 잉크 중심을, 체크 칸과 ×는 도형 중심을 맞춘다.
     Rectangle {
         x: 0;
         y: 0;
@@ -64,40 +66,63 @@ export component AppWindow inherits Window {
         height: root.bar-h;
         background: Palette.mantle;
 
-        HorizontalLayout {
-            padding-left: 8px * root.k;
-            Text {
-                text: root.notice != "" ? root.notice
-                    : vip-chip.has-hover ? "룬 시작·반복 때 VIP 알림"
-                    : root.title;
-                color: root.notice != "" ? Palette.peach
-                    : vip-chip.has-hover ? Palette.mauve
-                    : Palette.subtext0;
-                font-size: 11px * root.k;
-                vertical-alignment: center;
-                overflow: elide;
+        property <length> close-w: 30px * root.k;
+        property <length> chip-w: 62px * root.k;
+        property <length> title-size: 11px * root.k;
+
+        title-text := Text {
+            x: 8px * root.k;
+            // 맑은 고딕 한글은 글자 칸 중심보다 0.04em 아래에 그려진다 → 그만큼 올린다 (widgets.slint CheckChip 참고)
+            y: (parent.height - self.height) / 2 - parent.title-size * 0.04;
+            width: max(0px, vip-chip.x - self.x - 4px * root.k);
+            height: self.preferred-height;
+            text: root.notice != "" ? root.notice
+                : vip-chip.has-hover ? "룬 시작·반복 때 VIP 알림"
+                : root.title;
+            color: root.notice != "" ? Palette.peach
+                : vip-chip.has-hover ? Palette.mauve
+                : Palette.subtext0;
+            font-size: parent.title-size;
+            overflow: elide;
+        }
+
+        vip-chip := CheckChip {
+            x: close.x - self.width;
+            y: 2px * root.k;
+            width: parent.chip-w;
+            height: parent.height - 4px * root.k;
+            text: "VIP 자동";
+            checked: root.vip-auto;
+            k: root.k;
+            toggled => {
+                root.toggle-vip-auto();
             }
-            vip-chip := CheckChip {
-                horizontal-stretch: 0;
-                text: "VIP 자동";
-                checked: root.vip-auto;
-                k: root.k;
-                toggled => {
-                    root.toggle-vip-auto();
-                }
+        }
+
+        close := Rectangle {
+            x: parent.width - self.width;
+            y: 0;
+            width: parent.close-w;
+            height: parent.height;
+            background: close-ta.pressed ? Palette.maroon : close-ta.has-hover ? Palette.red : transparent;
+
+            // ×는 글자 대신 선 두 개로 그린다: 글꼴의 × 글리프는 칸 중심보다 0.12em 아래에 있어서 어긋나 보였다.
+            property <length> mark: 8px * root.k;
+            Path {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: parent.mark;
+                height: parent.mark;
+                viewbox-width: 10;
+                viewbox-height: 10;
+                commands: "M 1 1 L 9 9 M 9 1 L 1 9";
+                stroke: close-ta.has-hover ? Palette.crust : Palette.subtext0;
+                stroke-width: max(1px, 1.3px * root.k);
+                fill: transparent;
             }
-            Rectangle {
-                width: 30px * root.k;
-                background: close-ta.pressed ? Palette.maroon : close-ta.has-hover ? Palette.red : transparent;
-                Text {
-                    text: "×";
-                    color: close-ta.has-hover ? Palette.crust : Palette.subtext0;
-                    font-size: 15px * root.k;
-                }
-                close-ta := TouchArea {
-                    clicked => {
-                        Chrome.close();
-                    }
+            close-ta := TouchArea {
+                clicked => {
+                    Chrome.close();
                 }
             }
         }
