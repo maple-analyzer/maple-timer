@@ -30,6 +30,9 @@ const FORCED_EX_STYLE: u32 = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
 /// 화면 가장자리와의 여백 (96 DPI 기준 px)
 const SCREEN_MARGIN: i32 = 8;
 const SUBCLASS_ID: usize = 1;
+/// WM_MOUSEMOVE의 wParam에 들어오는 "Shift 누름" 표시.
+/// 키보드를 따로 읽지 않고 마우스 메시지에 딸려 오는 값만 쓴다.
+const MK_SHIFT: usize = 0x0004;
 
 pub fn hwnd_of(window: &slint::Window) -> Option<HWND> {
     let handle = window.window_handle();
@@ -64,6 +67,17 @@ pub fn initial_position(logical_w: f32, logical_h: f32) -> (i32, i32) {
     (area.right - w - m, area.bottom - h - m)
 }
 
+/// 화면 작업 영역(작업표시줄 제외) 크기에서 여백을 뺀 값 (논리 px). 저장된 창 크기의 상한.
+pub fn work_area_logical() -> (f32, f32) {
+    let scale = unsafe { GetDpiForSystem() } as f32 / 96.0;
+    let area = work_area();
+    let margin = 2.0 * SCREEN_MARGIN as f32;
+    (
+        (area.right - area.left) as f32 / scale - margin,
+        (area.bottom - area.top) as f32 / scale - margin,
+    )
+}
+
 fn bottom_right_position(hwnd: HWND) -> (i32, i32) {
     let rect = window_rect(hwnd);
     let m = scaled(hwnd, SCREEN_MARGIN);
@@ -92,10 +106,16 @@ unsafe extern "system" fn subclass_proc(
         // winit이 버튼을 누를 때 마우스를 캡처하므로, 커서가 창 밖으로 나가도 이 메시지는 계속 온다.
         WM_MOUSEMOVE => {
             if let Some(drag) = ACTIVE_DRAG.get() {
-                drag.update(hwnd);
+                drag.update(hwnd, wparam & MK_SHIFT != 0);
             }
         }
-        WM_LBUTTONUP | WM_CAPTURECHANGED => ACTIVE_DRAG.set(None),
+        WM_LBUTTONUP | WM_CAPTURECHANGED => {
+            if let Some(drag) = ACTIVE_DRAG.take()
+                && drag.kind != DragKind::Move
+            {
+                RESIZE_FINISHED.set(true);
+            }
+        }
         _ => {}
     }
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
@@ -103,6 +123,13 @@ unsafe extern "system" fn subclass_proc(
 
 thread_local! {
     static ACTIVE_DRAG: Cell<Option<WindowDrag>> = const { Cell::new(None) };
+    /// 크기 조절 드래그가 끝났음 (버튼을 놓음). 틱에서 확인하고 창 크기를 저장한다.
+    static RESIZE_FINISHED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// 마지막 확인 이후 크기 조절이 끝났으면 true (한 번 읽으면 지워짐).
+pub fn take_resize_finished() -> bool {
+    RESIZE_FINISHED.replace(false)
 }
 
 /// 왼쪽 버튼을 누른 순간 호출. 버튼을 놓을 때까지 서브클래스가 창을 움직인다.
@@ -123,15 +150,13 @@ struct WindowDrag {
 }
 
 impl WindowDrag {
-    fn update(&self, hwnd: HWND) {
+    /// `keep_ratio`: Shift를 누르고 있으면 드래그 시작 때의 가로:세로 비율 유지
+    fn update(&self, hwnd: HWND, keep_ratio: bool) {
         let c = cursor_pos();
         let (dx, dy) = (c.x - self.start_cursor.x, c.y - self.start_cursor.y);
         let r = self.start_rect;
-        let (min_w, min_h) = self.min_size;
 
-        // 움직이는 변만 커서를 따라가고 반대편 변은 고정
-        let (mut left, mut top, mut right, mut bottom) = (r.left, r.top, r.right, r.bottom);
-        match self.kind {
+        let (grow_left, grow_up) = match self.kind {
             DragKind::Move => {
                 unsafe {
                     SetWindowPos(
@@ -146,35 +171,40 @@ impl WindowDrag {
                 }
                 return;
             }
-            DragKind::ResizeNw => {
-                left = (r.left + dx).min(r.right - min_w);
-                top = (r.top + dy).min(r.bottom - min_h);
-            }
-            DragKind::ResizeNe => {
-                right = (r.right + dx).max(r.left + min_w);
-                top = (r.top + dy).min(r.bottom - min_h);
-            }
-            DragKind::ResizeSw => {
-                left = (r.left + dx).min(r.right - min_w);
-                bottom = (r.bottom + dy).max(r.top + min_h);
-            }
-            DragKind::ResizeSe => {
-                right = (r.right + dx).max(r.left + min_w);
-                bottom = (r.bottom + dy).max(r.top + min_h);
-            }
-        }
+            DragKind::ResizeNw => (true, true),
+            DragKind::ResizeNe => (false, true),
+            DragKind::ResizeSw => (true, false),
+            DragKind::ResizeSe => (false, false),
+        };
+
+        // 잡은 모서리 쪽으로 끌면 커지게 부호를 맞춘다
+        let start = (r.right - r.left, r.bottom - r.top);
+        let want = (
+            start.0 + if grow_left { -dx } else { dx },
+            start.1 + if grow_up { -dy } else { dy },
+        );
+        let (w, h) = resized(start, want, self.min_size, keep_ratio);
+
+        // 잡은 모서리만 움직이고 반대편 모서리는 고정
+        let left = if grow_left { r.right - w } else { r.left };
+        let top = if grow_up { r.bottom - h } else { r.top };
         unsafe {
-            SetWindowPos(
-                hwnd,
-                std::ptr::null_mut(),
-                left,
-                top,
-                right - left,
-                bottom - top,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
+            SetWindowPos(hwnd, std::ptr::null_mut(), left, top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
         }
     }
+}
+
+/// 새 창 크기 계산 (물리 px). 비율 유지 시 더 많이 끈 쪽을 따라가고, 최소 크기는 항상 지킨다.
+fn resized(start: (i32, i32), want: (i32, i32), min: (i32, i32), keep_ratio: bool) -> (i32, i32) {
+    if !keep_ratio || start.0 <= 0 || start.1 <= 0 {
+        return (want.0.max(min.0), want.1.max(min.1));
+    }
+    let (sw, sh) = (start.0 as f64, start.1 as f64);
+    let scale = (want.0 as f64 / sw)
+        .max(want.1 as f64 / sh)
+        .max(min.0 as f64 / sw)
+        .max(min.1 as f64 / sh);
+    ((sw * scale).round() as i32, (sh * scale).round() as i32)
 }
 
 /// 이미 실행 중이면 false. 뮤텍스 핸들은 프로세스가 끝날 때까지 일부러 닫지 않는다.
@@ -210,4 +240,22 @@ fn work_area() -> RECT {
     let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut r as *mut RECT as *mut c_void, 0) };
     r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resized;
+
+    #[test]
+    fn free_resize_respects_minimum() {
+        assert_eq!(resized((260, 180), (300, 100), (180, 125), false), (300, 125));
+    }
+
+    #[test]
+    fn ratio_resize_follows_larger_pull_and_keeps_ratio() {
+        assert_eq!(resized((260, 180), (520, 200), (180, 125), true), (520, 360));
+        assert_eq!(resized((260, 180), (270, 360), (180, 125), true), (520, 360));
+        // 줄일 때도 최소 크기 밑으로는 안 내려가고 비율은 유지
+        assert_eq!(resized((260, 180), (10, 10), (180, 125), true), (181, 125));
+    }
 }

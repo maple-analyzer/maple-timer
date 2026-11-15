@@ -66,31 +66,29 @@ fn run(rx: Receiver<Cmd>, volume: u8) {
         high: make_wav(2400, 80),
     };
 
+    // 흐름: [명령 기다림] → [효과음] → (알림 중이면) [삑 한 번] → 반복.
+    // 알림 중에는 삑 사이 간격(ALARM_GAP)만큼만 기다리고, 그 사이 버튼이 눌리면 바로 효과음을 낸다.
     let mut alarming = false;
+    let mut effect = None;
     loop {
-        let first = if alarming {
-            play(&tones.alarm);
+        let first = if effect.is_some() {
+            None // 바로 앞에서 받아 둔 효과음이 있으면 기다리지 않고 바로 낸다
+        } else if alarming {
             match rx.recv_timeout(ALARM_GAP) {
-                Ok(cmd) => cmd,
-                Err(RecvTimeoutError::Timeout) => continue,
+                Ok(cmd) => Some(cmd),
+                Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => break,
             }
         } else {
             match rx.recv() {
-                Ok(cmd) => cmd,
+                Ok(cmd) => Some(cmd),
                 Err(_) => break,
             }
         };
-
         // 쌓인 명령은 한꺼번에 처리하고, 효과음은 마지막 하나만 낸다 (연타해도 밀리지 않게).
-        let mut effect = None;
-        for cmd in std::iter::once(first).chain(rx.try_iter()) {
-            match cmd {
-                Cmd::Alarm(on) => alarming = on,
-                Cmd::Effect(e) => effect = Some(e),
-            }
-        }
-        match effect {
+        absorb(first.into_iter().chain(rx.try_iter()), &mut alarming, &mut effect);
+
+        match effect.take() {
             Some(Effect::Rise) => {
                 play(&tones.low);
                 play(&tones.high);
@@ -100,6 +98,22 @@ fn run(rx: Receiver<Cmd>, volume: u8) {
                 play(&tones.low);
             }
             None => {}
+        }
+
+        // 삑 직전에 한 번 더 확인: 효과음이 나는 동안 "알림 끄기"가 도착했을 수 있다.
+        // (이 확인이 없으면 버튼음 뒤에 알림음이 한 번 더 울릴 수 있었다)
+        absorb(rx.try_iter(), &mut alarming, &mut effect);
+        if alarming && effect.is_none() {
+            play(&tones.alarm);
+        }
+    }
+}
+
+fn absorb(cmds: impl Iterator<Item = Cmd>, alarming: &mut bool, effect: &mut Option<Effect>) {
+    for cmd in cmds {
+        match cmd {
+            Cmd::Alarm(on) => *alarming = on,
+            Cmd::Effect(e) => *effect = Some(e),
         }
     }
 }

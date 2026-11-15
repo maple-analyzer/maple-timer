@@ -1,5 +1,5 @@
 import { Palette } from "palette.slint";
-import { Btn, TimeCell } from "widgets.slint";
+import { BigText, Btn, TimeCell } from "widgets.slint";
 
 export enum Phase { idle, running, paused, finished }
 export enum TimerAction { start, stop, resume, reset, repeat }
@@ -31,6 +31,11 @@ export component TimerCard inherits Rectangle {
         : root.view.phase == Phase.finished ? Palette.red
         : Palette.text;
 
+    // 버튼 자리는 상태와 상관없이 항상 '버튼 2개' 폭으로 고정한다.
+    // (예전에는 [재개][초기화]가 되면 카드가 넓어지면서 창까지 커졌다)
+    property <length> btn-w: 46px * root.k;
+    property <length> btn-gap: 4px * root.k;
+
     border-radius: 6px * root.k;
     border-width: max(1px, 1.5px * root.k);
     border-color: root.accent;
@@ -60,12 +65,10 @@ export component TimerCard inherits Rectangle {
                     root.adjust(d * 60);
                 }
             }
-            Text {
+            BigText {
                 text: ":";
-                color: root.time-color;
-                font-family: "Consolas";
+                text-color: root.time-color;
                 font-size: 24px * root.k;
-                vertical-alignment: center;
             }
             TimeCell {
                 text: root.view.seconds;
@@ -80,48 +83,61 @@ export component TimerCard inherits Rectangle {
 
         HorizontalLayout {
             alignment: center;
-            spacing: 4px * root.k;
+            Rectangle {
+                width: 2 * root.btn-w + root.btn-gap;
+                height: 18px * root.k;
 
-            if root.view.phase == Phase.idle: Btn {
-                text: "시작";
-                accent: Palette.green;
-                enabled: root.view.can-run;
-                k: root.k;
-                clicked => {
-                    root.action(TimerAction.start);
-                }
-            }
-            if root.view.phase == Phase.running: Btn {
-                text: "중지";
-                accent: Palette.yellow;
-                k: root.k;
-                clicked => {
-                    root.action(TimerAction.stop);
-                }
-            }
-            if root.view.phase == Phase.paused: Btn {
-                text: "재개";
-                accent: Palette.green;
-                enabled: root.view.can-run;
-                k: root.k;
-                clicked => {
-                    root.action(TimerAction.resume);
-                }
-            }
-            if root.view.phase == Phase.finished: Btn {
-                text: "반복";
-                accent: Palette.green;
-                k: root.k;
-                clicked => {
-                    root.action(TimerAction.repeat);
-                }
-            }
-            if root.view.phase == Phase.paused || root.view.phase == Phase.finished: Btn {
-                text: "초기화";
-                accent: Palette.red;
-                k: root.k;
-                clicked => {
-                    root.action(TimerAction.reset);
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: root.btn-gap;
+
+                    if root.view.phase == Phase.idle: Btn {
+                        width: root.btn-w;
+                        text: "시작";
+                        accent: Palette.green;
+                        enabled: root.view.can-run;
+                        k: root.k;
+                        clicked => {
+                            root.action(TimerAction.start);
+                        }
+                    }
+                    if root.view.phase == Phase.running: Btn {
+                        width: root.btn-w;
+                        text: "중지";
+                        accent: Palette.yellow;
+                        k: root.k;
+                        clicked => {
+                            root.action(TimerAction.stop);
+                        }
+                    }
+                    if root.view.phase == Phase.paused: Btn {
+                        width: root.btn-w;
+                        text: "재개";
+                        accent: Palette.green;
+                        enabled: root.view.can-run;
+                        k: root.k;
+                        clicked => {
+                            root.action(TimerAction.resume);
+                        }
+                    }
+                    if root.view.phase == Phase.finished: Btn {
+                        width: root.btn-w;
+                        text: "반복";
+                        accent: Palette.green;
+                        k: root.k;
+                        clicked => {
+                            root.action(TimerAction.repeat);
+                        }
+                    }
+                    if root.view.phase == Phase.paused || root.view.phase == Phase.finished: Btn {
+                        width: root.btn-w;
+                        text: "초기화";
+                        accent: Palette.red;
+                        k: root.k;
+                        clicked => {
+                            root.action(TimerAction.reset);
+                        }
+                    }
                 }
             }
         }

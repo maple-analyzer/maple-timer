@@ -129,6 +129,20 @@ impl Countdown {
         }
     }
 
+    /// 시간이 다 된 것처럼 바로 완료(알림) 상태로. 이미 돌아가는 중이거나 이미 완료면 그대로 두고 false.
+    /// (VIP 자동 알림: 룬을 풀었을 때 VIP 부스터 칸에 사용)
+    pub fn alert_now(&mut self) -> bool {
+        match self.phase {
+            Phase::Idle | Phase::Paused => {
+                self.phase = Phase::Finished;
+                self.remaining = Duration::ZERO;
+                self.deadline = None;
+                true
+            }
+            Phase::Running | Phase::Finished => false,
+        }
+    }
+
     /// 주기적으로 호출. 이번 호출에서 완료 상태로 바뀌었으면 true.
     pub fn tick(&mut self, now: Instant) -> bool {
         if self.phase == Phase::Running && self.remaining(now).is_zero() {
@@ -290,5 +304,30 @@ mod tests {
         assert_eq!(split_mm_ss(110), (1, 50));
         assert_eq!(split_mm_ss(1824), (30, 24));
         assert_eq!(split_mm_ss(MAX_SECONDS), (99, 59));
+    }
+
+    #[test]
+    fn alert_now_only_from_idle_or_paused() {
+        let now = t0();
+        let mut idle = Countdown::new(110);
+        assert!(idle.alert_now());
+        assert_eq!(idle.phase(), Phase::Finished);
+        assert!(!idle.alert_now(), "already finished: no change");
+        // 완료 상태에서 [반복] → 설정값부터 다시
+        assert!(idle.apply(Action::Repeat, now));
+        assert_eq!(idle.display_secs(now), 110);
+
+        let mut running = Countdown::new(110);
+        running.apply(Action::Start, now);
+        assert!(!running.alert_now());
+        assert_eq!(running.phase(), Phase::Running);
+
+        let mut paused = Countdown::new(110);
+        paused.apply(Action::Start, now);
+        paused.apply(Action::Stop, now + Duration::from_secs(5));
+        assert!(paused.alert_now());
+        assert_eq!(paused.phase(), Phase::Finished);
+        assert!(paused.apply(Action::Reset, now));
+        assert_eq!(paused.display_secs(now), 110);
     }
 }

@@ -1,5 +1,5 @@
 import { Palette } from "palette.slint";
-import { Chrome, DragArea, DragKind } from "widgets.slint";
+import { CheckChip, Chrome, DragArea, DragKind } from "widgets.slint";
 import { TimerCard, TimerView, Phase, TimerAction } from "timer_card.slint";
 
 export { Chrome, DragKind, TimerView, Phase, TimerAction }
@@ -8,17 +8,20 @@ export component AppWindow inherits Window {
     // 기준 크기. 창 크기에 비례해 글자/여백이 커지고 작아진다 (k).
     out property <length> base-width: 260px;
     out property <length> base-height: 180px;
+    // src/config.rs의 MIN_WINDOW와 같아야 한다.
     out property <length> floor-width: 180px;
     out property <length> floor-height: 125px;
 
     in property <[TimerView]> timers;
     in property <bool> blink;
     in property <string> notice;
+    in property <bool> vip-auto;
 
     callback action(int, TimerAction);
     callback adjust(int, int);
+    callback toggle-vip-auto();
 
-    title: "Maple Complex Alarm";
+    title: "메이플 재획용 타이머";
     no-frame: true;
     always-on-top: true;
     background: Palette.crust;
@@ -40,79 +43,104 @@ export component AppWindow inherits Window {
     changed width => { root.k = root.fit-scale(); }
     changed height => { root.k = root.fit-scale(); }
 
+    // 카드 자리는 창 크기로만 정한다 (카드 안 내용이 창 크기를 바꾸지 못하게 레이아웃을 쓰지 않음).
+    property <length> bar-h: 20px * root.k;
+    property <length> pad: 4px * root.k;
+    property <length> card-w: (root.width - 3 * root.pad) / 2;
+    property <length> card-h: (root.height - root.bar-h - 3 * root.pad) / 2;
+    property <length> col0: root.pad;
+    property <length> col1: 2 * root.pad + root.card-w;
+    property <length> row0: root.bar-h + root.pad;
+    property <length> row1: root.bar-h + 2 * root.pad + root.card-h;
+
     // 맨 아래: 빈 곳 어디를 잡아도 창 이동
     DragArea { }
 
-    VerticalLayout {
-        // 제목줄
-        Rectangle {
-            height: 20px * root.k;
-            background: Palette.mantle;
-            HorizontalLayout {
-                padding-left: 8px * root.k;
-                Text {
-                    text: root.notice != "" ? root.notice : root.title;
-                    color: root.notice != "" ? Palette.peach : Palette.subtext0;
-                    font-size: 11px * root.k;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
-                close := Rectangle {
-                    width: 30px * root.k;
-                    background: close-ta.pressed ? Palette.maroon : close-ta.has-hover ? Palette.red : transparent;
-                    Text {
-                        text: "×";
-                        color: close-ta.has-hover ? Palette.crust : Palette.subtext0;
-                        font-size: 15px * root.k;
-                    }
-                    close-ta := TouchArea {
-                        clicked => {
-                            Chrome.close();
-                        }
-                    }
-                }
-            }
-        }
+    // 제목줄
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.bar-h;
+        background: Palette.mantle;
 
-        GridLayout {
-            padding: 4px * root.k;
-            spacing: 4px * root.k;
-            Row {
-                TimerCard {
-                    view: root.timers[0];
-                    blink: root.blink;
-                    k: root.k;
-                    action(a) => { root.action(0, a); }
-                    adjust(d) => { root.adjust(0, d); }
-                }
-                TimerCard {
-                    view: root.timers[1];
-                    blink: root.blink;
-                    k: root.k;
-                    action(a) => { root.action(1, a); }
-                    adjust(d) => { root.adjust(1, d); }
+        HorizontalLayout {
+            padding-left: 8px * root.k;
+            Text {
+                text: root.notice != "" ? root.notice
+                    : vip-chip.has-hover ? "룬 시작·반복 때 VIP 알림"
+                    : root.title;
+                color: root.notice != "" ? Palette.peach
+                    : vip-chip.has-hover ? Palette.mauve
+                    : Palette.subtext0;
+                font-size: 11px * root.k;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            vip-chip := CheckChip {
+                horizontal-stretch: 0;
+                text: "VIP 자동";
+                checked: root.vip-auto;
+                k: root.k;
+                toggled => {
+                    root.toggle-vip-auto();
                 }
             }
-            Row {
-                TimerCard {
-                    view: root.timers[2];
-                    blink: root.blink;
-                    k: root.k;
-                    action(a) => { root.action(2, a); }
-                    adjust(d) => { root.adjust(2, d); }
+            Rectangle {
+                width: 30px * root.k;
+                background: close-ta.pressed ? Palette.maroon : close-ta.has-hover ? Palette.red : transparent;
+                Text {
+                    text: "×";
+                    color: close-ta.has-hover ? Palette.crust : Palette.subtext0;
+                    font-size: 15px * root.k;
                 }
-                TimerCard {
-                    view: root.timers[3];
-                    blink: root.blink;
-                    k: root.k;
-                    action(a) => { root.action(3, a); }
-                    adjust(d) => { root.adjust(3, d); }
+                close-ta := TouchArea {
+                    clicked => {
+                        Chrome.close();
+                    }
                 }
             }
         }
     }
 
-    // 맨 위: 네 모서리 크기 조절 손잡이
+    TimerCard {
+        x: root.col0; y: root.row0;
+        width: root.card-w; height: root.card-h;
+        view: root.timers[0];
+        blink: root.blink;
+        k: root.k;
+        action(a) => { root.action(0, a); }
+        adjust(d) => { root.adjust(0, d); }
+    }
+    TimerCard {
+        x: root.col1; y: root.row0;
+        width: root.card-w; height: root.card-h;
+        view: root.timers[1];
+        blink: root.blink;
+        k: root.k;
+        action(a) => { root.action(1, a); }
+        adjust(d) => { root.adjust(1, d); }
+    }
+    TimerCard {
+        x: root.col0; y: root.row1;
+        width: root.card-w; height: root.card-h;
+        view: root.timers[2];
+        blink: root.blink;
+        k: root.k;
+        action(a) => { root.action(2, a); }
+        adjust(d) => { root.adjust(2, d); }
+    }
+    TimerCard {
+        x: root.col1; y: root.row1;
+        width: root.card-w; height: root.card-h;
+        view: root.timers[3];
+        blink: root.blink;
+        k: root.k;
+        action(a) => { root.action(3, a); }
+        adjust(d) => { root.adjust(3, d); }
+    }
+
+    // 맨 위: 네 모서리 크기 조절 손잡이 (Shift를 누른 채 끌면 비율 유지)
     DragArea {
         kind: DragKind.resize-nw;
         x: 0; y: 0;

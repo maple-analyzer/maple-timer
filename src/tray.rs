@@ -21,7 +21,7 @@ pub fn install() -> Option<TrayIcon> {
 
     TrayIconBuilder::new()
         .with_icon(Icon::from_resource(ICON_RESOURCE_ID, None).ok()?)
-        .with_tooltip("Maple Complex Alarm")
+        .with_tooltip("메이플 재획용 타이머")
         .with_menu(Box::new(menu))
         .build()
         .ok()

@@ -16,11 +16,11 @@ use slint::winit_030::winit;
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 use windows_sys::Win32::Foundation::HWND;
 
-use config::{ConfigStore, TIMER_COUNT};
+use config::{ConfigStore, MIN_WINDOW, RUNE, TIMER_COUNT, VIP, WindowSize};
 use sound::{Effect, Sound};
 use timer::Countdown;
 
-/// ui/app.slint의 base-width/base-height와 같은 값 (창 생성 전 위치 계산용)
+/// ui/app.slint의 base-width/base-height와 같은 값 (저장된 크기가 없을 때)
 const BASE_SIZE: (f32, f32) = (260.0, 180.0);
 const TICK: Duration = Duration::from_millis(100);
 /// 완료 카드 깜빡임 주기 = TICK × 5 = 0.5초
@@ -80,8 +80,11 @@ impl App {
             }
         }
 
-        let any_finished = self.timers.iter().any(|t| t.phase() == timer::Phase::Finished);
-        self.sound.set_alarm(any_finished);
+        // 알림은 두 가지로 나뉜다: 깜빡임(끝난 칸 전부) + 소리(소리 켜진 칸만, 몇 개든 한 줄기)
+        let finished = |i: &usize| self.timers[*i].phase() == timer::Phase::Finished;
+        let any_finished = (0..TIMER_COUNT).any(|i| finished(&i));
+        let any_audible = (0..TIMER_COUNT).filter(finished).any(|i| self.store.config.timers[i].sound());
+        self.sound.set_alarm(any_audible);
 
         if any_finished {
             self.blink_ticks += 1;
@@ -96,6 +99,12 @@ impl App {
         ui.set_blink(self.blink_on);
     }
 
+    /// 끝나는 순간 바로 눈에 띄게 (다음 깜빡임 주기를 기다리지 않음)
+    fn flash_now(&mut self) {
+        self.blink_on = true;
+        self.blink_ticks = 0;
+    }
+
     fn tick(&mut self, ui: &AppWindow) {
         if self.hwnd.is_none() {
             // winit 창은 이벤트 루프가 돈 뒤에 생기므로 처음 몇 틱 안에 잡는다.
@@ -104,6 +113,9 @@ impl App {
                 self.hwnd = Some(hwnd);
             }
         }
+        if platform::take_resize_finished() {
+            self.save_window_size(ui);
+        }
 
         let now = Instant::now();
         let mut newly_finished = false;
@@ -111,22 +123,28 @@ impl App {
             newly_finished |= t.tick(now);
         }
         if newly_finished {
-            // 끝나는 순간 바로 눈에 띄게
-            self.blink_on = true;
-            self.blink_ticks = 0;
+            self.flash_now();
         }
         self.sync(ui, now);
     }
 
     fn on_action(&mut self, ui: &AppWindow, index: usize, action: timer::Action) {
         let now = Instant::now();
-        if self.timers[index].apply(action, now) {
-            self.sound.effect(match action {
-                timer::Action::Start | timer::Action::Resume | timer::Action::Repeat => Effect::Rise,
-                timer::Action::Stop | timer::Action::Reset => Effect::Fall,
-            });
-            self.sync(ui, now);
+        if !self.timers[index].apply(action, now) {
+            return;
         }
+        // 효과음을 먼저 보낸다. 알림 켜기/끄기는 사운드 스레드가 효과음 직후에 반영한다.
+        self.sound.effect(match action {
+            timer::Action::Start | timer::Action::Resume | timer::Action::Repeat => Effect::Rise,
+            timer::Action::Stop | timer::Action::Reset => Effect::Fall,
+        });
+
+        // VIP 자동 알림: 룬을 새로 풀었을 때(시작/반복)만. 재개는 새로 푼 게 아니라서 제외.
+        let rune_released = index == RUNE && matches!(action, timer::Action::Start | timer::Action::Repeat);
+        if rune_released && self.store.config.vip_auto && self.timers[VIP].alert_now() {
+            self.flash_now();
+        }
+        self.sync(ui, now);
     }
 
     /// 설정값이 바뀌어 저장이 필요하면 true
@@ -144,10 +162,32 @@ impl App {
         false
     }
 
+    fn toggle_vip_auto(&mut self, ui: &AppWindow) {
+        let on = !self.store.config.vip_auto;
+        self.store.config.vip_auto = on;
+        ui.set_vip_auto(on);
+        self.save_now();
+    }
+
+    /// 크기 조절을 마친 순간(버튼을 놓을 때) 한 번만 저장한다.
+    fn save_window_size(&mut self, ui: &AppWindow) {
+        let window = ui.window();
+        let logical = window.size().to_logical(window.scale_factor());
+        let size = WindowSize::new(logical.width, logical.height);
+        if size.is_some() && size != self.store.config.window {
+            self.store.config.window = size;
+            self.save_now();
+        }
+    }
+
+    fn save_now(&mut self) {
+        self.save_pending = false;
+        let _ = self.store.save();
+    }
+
     fn save_if_pending(&mut self) {
         if self.save_pending {
-            self.save_pending = false;
-            let _ = self.store.save();
+            self.save_now();
         }
     }
 }
@@ -171,8 +211,15 @@ fn core_action(a: TimerAction) -> timer::Action {
     }
 }
 
-fn select_backend() -> Result<(), slint::PlatformError> {
-    let (x, y) = platform::initial_position(BASE_SIZE.0, BASE_SIZE.1);
+/// 시작 크기 (논리 px): 저장된 크기를 최소 크기 ~ 화면 작업 영역 사이로 맞춘다.
+fn start_size(saved: Option<WindowSize>) -> (f32, f32) {
+    let (w, h) = saved.map_or(BASE_SIZE, |s| (s.width, s.height));
+    let (max_w, max_h) = platform::work_area_logical();
+    (w.min(max_w).max(MIN_WINDOW.0), h.min(max_h).max(MIN_WINDOW.1))
+}
+
+fn select_backend(size: (f32, f32)) -> Result<(), slint::PlatformError> {
+    let (x, y) = platform::initial_position(size.0, size.1);
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("software".into())
@@ -182,6 +229,7 @@ fn select_backend() -> Result<(), slint::PlatformError> {
                 // 처음 뜰 때도 활성화하지 않는다 (게임 포커스 유지)
                 .with_active(false)
                 .with_skip_taskbar(true)
+                .with_inner_size(winit::dpi::LogicalSize::new(size.0, size.1))
                 .with_position(winit::dpi::PhysicalPosition::new(x, y))
         })
         .select()
@@ -192,12 +240,15 @@ fn main() -> Result<(), slint::PlatformError> {
         return Ok(());
     }
 
-    select_backend()?;
-    let ui = AppWindow::new()?;
     let store = ConfigStore::load_beside_exe();
+    let size = start_size(store.config.window);
+    select_backend(size)?;
+    let ui = AppWindow::new()?;
+    ui.window().set_size(slint::LogicalSize::new(size.0, size.1));
     if let Some(problem) = &store.problem {
         ui.set_notice(problem.as_str().into());
     }
+    ui.set_vip_auto(store.config.vip_auto);
 
     let app = Rc::new(RefCell::new(App::new(store)));
     ui.set_timers(ModelRc::from(app.borrow().views.clone()));
@@ -224,14 +275,23 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
 
+    ui.on_toggle_vip_auto({
+        let (app, ui_weak) = (app.clone(), ui.as_weak());
+        move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                app.borrow_mut().toggle_vip_auto(&ui);
+            }
+        }
+    });
+
     let chrome = ui.global::<Chrome>();
     // 드래그 시작만 Slint에서 받고, 이후 추적·종료는 Win32 서브클래스가 처리한다
     // (커서가 창 밖으로 나가도 끊기지 않게).
     chrome.on_drag_start({
-        let (app, ui_weak) = (app.clone(), ui.as_weak());
+        let app = app.clone();
         move |kind| {
-            let (Some(ui), Some(hwnd)) = (ui_weak.upgrade(), app.borrow().hwnd) else { return };
-            platform::begin_drag(hwnd, kind, (ui.get_floor_width(), ui.get_floor_height()));
+            let Some(hwnd) = app.borrow().hwnd else { return };
+            platform::begin_drag(hwnd, kind, MIN_WINDOW);
         }
     });
     chrome.on_close(|| {
