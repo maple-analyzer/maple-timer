@@ -312,7 +312,15 @@ fn main() -> Result<(), slint::PlatformError> {
     tick_timer.start(TimerMode::Repeated, TICK, start_ticking.clone());
     Timer::single_shot(Duration::ZERO, start_ticking);
 
-    let _tray = tray::install();
+    let _tray = tray::install({
+        let ui_weak = ui.as_weak();
+        move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            if let Some(hwnd) = platform::hwnd_of(ui.window()) {
+                platform::bring_to_top(hwnd);
+            }
+        }
+    });
 
     ui.show()?;
     slint::run_event_loop()?;
