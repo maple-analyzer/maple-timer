@@ -46,12 +46,7 @@ pub struct Countdown {
 impl Countdown {
     pub fn new(preset_secs: u32) -> Self {
         let preset = preset_secs.min(MAX_SECONDS);
-        Self {
-            preset,
-            phase: Phase::Idle,
-            remaining: secs(preset),
-            deadline: None,
-        }
+        Self { preset, phase: Phase::Idle, remaining: secs(preset), deadline: None }
     }
 
     pub fn phase(&self) -> Phase {

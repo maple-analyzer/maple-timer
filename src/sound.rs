@@ -60,11 +60,7 @@ struct Tones {
 
 fn run(rx: Receiver<Cmd>, volume: u8) {
     set_process_volume(volume);
-    let tones = Tones {
-        alarm: make_wav(1200, 100),
-        low: make_wav(1800, 80),
-        high: make_wav(2400, 80),
-    };
+    let tones = Tones { alarm: make_wav(1200, 100), low: make_wav(1800, 80), high: make_wav(2400, 80) };
 
     // 흐름: [명령 기다림] → [효과음] → (알림 중이면) [삑 한 번] → 반복.
     // 알림 중에는 삑 사이 간격(ALARM_GAP)만큼만 기다리고, 그 사이 버튼이 눌리면 바로 효과음을 낸다.

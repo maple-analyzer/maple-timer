@@ -6,19 +6,16 @@ use std::cell::Cell;
 use std::ffi::c_void;
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
-};
+use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect};
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, MA_NOACTIVATE,
-    SPI_GETWORKAREA, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, WM_CAPTURECHANGED, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_STYLECHANGING, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW,
+    GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, MA_NOACTIVATE, SPI_GETWORKAREA,
+    STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW,
+    SetWindowPos, SystemParametersInfoW, WM_CAPTURECHANGED, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_STYLECHANGING, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 use windows_sys::w;
 
@@ -117,10 +114,7 @@ pub fn work_area_logical() -> (f32, f32) {
     let scale = unsafe { GetDpiForSystem() } as f32 / 96.0;
     let area = work_area();
     let margin = 2.0 * SCREEN_MARGIN as f32;
-    (
-        (area.right - area.left) as f32 / scale - margin,
-        (area.bottom - area.top) as f32 / scale - margin,
-    )
+    ((area.right - area.left) as f32 / scale - margin, (area.bottom - area.top) as f32 / scale - margin)
 }
 
 fn bottom_right_position(hwnd: HWND) -> (i32, i32) {
@@ -220,10 +214,7 @@ impl WindowDrag {
 
         // 잡은 모서리 쪽으로 끌면 커지게 부호를 맞춘다
         let start = (r.right - r.left, r.bottom - r.top);
-        let want = (
-            start.0 + if grow_left { -dx } else { dx },
-            start.1 + if grow_up { -dy } else { dy },
-        );
+        let want = (start.0 + if grow_left { -dx } else { dx }, start.1 + if grow_up { -dy } else { dy });
         let (w, h) = resized(start, want, self.min_size, keep_ratio);
 
         // 잡은 모서리만 움직이고 반대편 모서리는 고정
@@ -241,10 +232,7 @@ fn resized(start: (i32, i32), want: (i32, i32), min: (i32, i32), keep_ratio: boo
         return (want.0.max(min.0), want.1.max(min.1));
     }
     let (sw, sh) = (start.0 as f64, start.1 as f64);
-    let scale = (want.0 as f64 / sw)
-        .max(want.1 as f64 / sh)
-        .max(min.0 as f64 / sw)
-        .max(min.1 as f64 / sh);
+    let scale = (want.0 as f64 / sw).max(want.1 as f64 / sh).max(min.0 as f64 / sw).max(min.1 as f64 / sh);
     ((sw * scale).round() as i32, (sh * scale).round() as i32)
 }
 
