@@ -27,6 +27,8 @@ pub struct Config {
     pub vip_auto: bool,
     /// 마지막 창 크기 (논리 px). 없으면 기본 크기.
     pub window: Option<WindowSize>,
+    /// 마지막 창 위치 (화면 물리 px, 창 왼쪽 위). 없으면 화면 오른쪽 아래.
+    pub position: Option<WindowPos>,
     pub timers: Vec<TimerConfig>,
 }
 
@@ -34,6 +36,20 @@ pub struct Config {
 pub struct WindowSize {
     pub width: f32,
     pub height: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowPos {
+    pub x: i32,
+    pub y: i32,
+}
+
+impl WindowPos {
+    /// 말이 안 되는 값은 버린다. 화면 밖인지는 켤 때 모니터 기준으로 다시 맞춘다.
+    fn sanitized(self) -> Option<Self> {
+        let ok = |v: i32| v.abs() < 100_000;
+        (ok(self.x) && ok(self.y)).then_some(self)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +75,7 @@ impl Default for Config {
             volume: 60,
             vip_auto: false,
             window: None,
+            position: None,
             timers: vec![
                 timer("경험치 쿠폰", 30 * 60, true),
                 // 룬은 15분 정각에 못 풀 때가 많아서 소리 없이 깜빡임만
@@ -84,6 +101,7 @@ impl Config {
         }
         self.volume = self.volume.min(100);
         self.window = self.window.and_then(WindowSize::sanitized);
+        self.position = self.position.and_then(WindowPos::sanitized);
         self
     }
 
@@ -238,6 +256,16 @@ seconds = 110
     }
 
     #[test]
+    fn window_position_reads_negative_and_drops_garbage() {
+        // 왼쪽/위쪽에 있는 보조 모니터는 좌표가 음수다
+        let c = Config::parse("[position]\nx = -1500\ny = 20\n").unwrap();
+        assert_eq!(c.position, Some(WindowPos { x: -1500, y: 20 }));
+        let c = Config::parse("[position]\nx = 99999999\ny = 0\n").unwrap();
+        assert_eq!(c.position, None);
+        assert_eq!(Config::default().position, None);
+    }
+
+    #[test]
     fn missing_file_uses_defaults_and_save_creates_it() {
         let path = temp_path("missing");
         let _ = std::fs::remove_file(&path);
@@ -249,6 +277,7 @@ seconds = 110
         store.config.timers[3].seconds = 120;
         store.config.vip_auto = true;
         store.config.window = WindowSize::new(300.0, 200.0);
+        store.config.position = Some(WindowPos { x: -40, y: 900 });
         store.save().unwrap();
         let reloaded = ConfigStore::load(path.clone());
         assert_eq!(reloaded.config, store.config);

@@ -9,6 +9,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
+use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect};
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
@@ -22,6 +23,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use windows_sys::w;
 
 use crate::DragKind;
+use crate::config::WindowPos;
 
 /// 항상 유지해야 하는 확장 스타일:
 /// - NOACTIVATE: 클릭해도 활성화(포커스 이동)되지 않음
@@ -42,8 +44,9 @@ pub fn hwnd_of(window: &slint::Window) -> Option<HWND> {
     }
 }
 
-/// 창을 '포커스 안 뺏는 항상-위 오버레이'로 만들고 화면 우하단(작업 영역 기준)에 둔다.
-pub fn make_overlay(hwnd: HWND) {
+/// 창을 '포커스 안 뺏는 항상-위 오버레이'로 만들고 저장된 위치에 둔다.
+/// 저장된 위치가 없으면 화면 우하단(작업 영역 기준).
+pub fn make_overlay(hwnd: HWND, saved: Option<WindowPos>) {
     unsafe {
         // winit은 창 상태가 바뀔 때 확장 스타일을 통째로 다시 쓴다.
         // 서브클래스에서 그 변경을 가로채 필요한 비트를 항상 유지한다.
@@ -52,13 +55,47 @@ pub fn make_overlay(hwnd: HWND) {
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, with_forced_bits(ex) as isize);
 
-        let (x, y) = bottom_right_position(hwnd);
+        let (x, y) = match saved {
+            Some(pos) => on_screen_position(hwnd, pos),
+            None => bottom_right_position(hwnd),
+        };
         SetWindowPos(hwnd, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
 }
 
-/// 창이 만들어지기 전에 쓸 대략적인 우하단 위치 (첫 화면이 엉뚱한 곳에 깜빡이지 않게).
-pub fn initial_position(logical_w: f32, logical_h: f32) -> (i32, i32) {
+/// 지금 창의 왼쪽 위 좌표 (화면 물리 px)
+pub fn window_position(hwnd: HWND) -> WindowPos {
+    let r = window_rect(hwnd);
+    WindowPos { x: r.left, y: r.top }
+}
+
+/// 저장된 위치를 그 자리에서 가장 가까운 모니터의 작업 영역 안으로 맞춘다.
+/// 모니터를 빼거나 해상도를 바꿔서 화면 밖이 되었으면 보이는 곳까지 끌어온다.
+fn on_screen_position(hwnd: HWND, pos: WindowPos) -> (i32, i32) {
+    let r = window_rect(hwnd);
+    let size = (r.right - r.left, r.bottom - r.top);
+    let target = RECT { left: pos.x, top: pos.y, right: pos.x + size.0, bottom: pos.y + size.1 };
+    let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    let area = unsafe {
+        let monitor = MonitorFromRect(&target, MONITOR_DEFAULTTONEAREST);
+        if GetMonitorInfoW(monitor, &mut info) != 0 { info.rcWork } else { work_area() }
+    };
+    clamp_into((pos.x, pos.y), size, area)
+}
+
+/// 창 전체가 `area` 안에 들어오게 왼쪽 위 좌표를 맞춘다. 창이 더 크면 왼쪽/위를 맞춘다.
+fn clamp_into(pos: (i32, i32), size: (i32, i32), area: RECT) -> (i32, i32) {
+    let fit = |p: i32, len: i32, lo: i32, hi: i32| p.min(hi - len).max(lo);
+    (fit(pos.0, size.0, area.left, area.right), fit(pos.1, size.1, area.top, area.bottom))
+}
+
+/// 창이 만들어지기 전에 쓸 대략적인 위치 (첫 화면이 엉뚱한 곳에 깜빡이지 않게).
+/// 정확한 위치는 창이 생긴 뒤 `make_overlay`가 다시 맞춘다.
+pub fn initial_position(logical_w: f32, logical_h: f32, saved: Option<WindowPos>) -> (i32, i32) {
+    if let Some(pos) = saved {
+        return (pos.x, pos.y);
+    }
     let scale = unsafe { GetDpiForSystem() } as f32 / 96.0;
     let w = (logical_w * scale).round() as i32;
     let h = (logical_h * scale).round() as i32;
@@ -109,12 +146,8 @@ unsafe extern "system" fn subclass_proc(
                 drag.update(hwnd, wparam & MK_SHIFT != 0);
             }
         }
-        WM_LBUTTONUP | WM_CAPTURECHANGED => {
-            if let Some(drag) = ACTIVE_DRAG.take()
-                && drag.kind != DragKind::Move
-            {
-                RESIZE_FINISHED.set(true);
-            }
+        WM_LBUTTONUP | WM_CAPTURECHANGED if ACTIVE_DRAG.take().is_some() => {
+            DRAG_FINISHED.set(true);
         }
         _ => {}
     }
@@ -123,13 +156,13 @@ unsafe extern "system" fn subclass_proc(
 
 thread_local! {
     static ACTIVE_DRAG: Cell<Option<WindowDrag>> = const { Cell::new(None) };
-    /// 크기 조절 드래그가 끝났음 (버튼을 놓음). 틱에서 확인하고 창 크기를 저장한다.
-    static RESIZE_FINISHED: Cell<bool> = const { Cell::new(false) };
+    /// 이동/크기 조절 드래그가 끝났음 (버튼을 놓음). 틱에서 확인하고 창 위치·크기를 저장한다.
+    static DRAG_FINISHED: Cell<bool> = const { Cell::new(false) };
 }
 
-/// 마지막 확인 이후 크기 조절이 끝났으면 true (한 번 읽으면 지워짐).
-pub fn take_resize_finished() -> bool {
-    RESIZE_FINISHED.replace(false)
+/// 마지막 확인 이후 이동/크기 조절이 끝났으면 true (한 번 읽으면 지워짐).
+pub fn take_drag_finished() -> bool {
+    DRAG_FINISHED.replace(false)
 }
 
 /// 왼쪽 버튼을 누른 순간 호출. 버튼을 놓을 때까지 서브클래스가 창을 움직인다.
@@ -244,7 +277,18 @@ fn work_area() -> RECT {
 
 #[cfg(test)]
 mod tests {
-    use super::resized;
+    use super::{RECT, clamp_into, resized};
+
+    #[test]
+    fn saved_position_is_pulled_back_on_screen() {
+        let area = RECT { left: 0, top: 0, right: 2560, bottom: 1392 };
+        // 화면 안이면 그대로
+        assert_eq!(clamp_into((100, 200), (300, 200), area), (100, 200));
+        // 오른쪽/아래로 벗어나면 끝에 붙임
+        assert_eq!(clamp_into((2500, 1300), (300, 200), area), (2260, 1192));
+        // 사라진 왼쪽 모니터 좌표(음수)면 왼쪽 끝으로
+        assert_eq!(clamp_into((-1500, 50), (300, 200), area), (0, 50));
+    }
 
     #[test]
     fn free_resize_respects_minimum() {

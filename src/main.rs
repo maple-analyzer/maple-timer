@@ -16,7 +16,7 @@ use slint::winit_030::winit;
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 use windows_sys::Win32::Foundation::HWND;
 
-use config::{ConfigStore, MIN_WINDOW, RUNE, TIMER_COUNT, VIP, WindowSize};
+use config::{ConfigStore, MIN_WINDOW, RUNE, TIMER_COUNT, VIP, WindowPos, WindowSize};
 use sound::{Effect, Sound};
 use timer::Countdown;
 
@@ -109,12 +109,12 @@ impl App {
         if self.hwnd.is_none() {
             // winit 창은 이벤트 루프가 돈 뒤에 생기므로 처음 몇 틱 안에 잡는다.
             if let Some(hwnd) = platform::hwnd_of(ui.window()) {
-                platform::make_overlay(hwnd);
+                platform::make_overlay(hwnd, self.store.config.position);
                 self.hwnd = Some(hwnd);
             }
         }
-        if platform::take_resize_finished() {
-            self.save_window_size(ui);
+        if platform::take_drag_finished() {
+            self.save_window_placement(ui);
         }
 
         let now = Instant::now();
@@ -169,13 +169,15 @@ impl App {
         self.save_now();
     }
 
-    /// 크기 조절을 마친 순간(버튼을 놓을 때) 한 번만 저장한다.
-    fn save_window_size(&mut self, ui: &AppWindow) {
+    /// 이동/크기 조절을 마친 순간(버튼을 놓을 때) 한 번만 저장한다. 바뀐 게 없으면 저장하지 않는다.
+    fn save_window_placement(&mut self, ui: &AppWindow) {
         let window = ui.window();
         let logical = window.size().to_logical(window.scale_factor());
-        let size = WindowSize::new(logical.width, logical.height);
-        if size.is_some() && size != self.store.config.window {
+        let size = WindowSize::new(logical.width, logical.height).or(self.store.config.window);
+        let position = self.hwnd.map(platform::window_position).or(self.store.config.position);
+        if size != self.store.config.window || position != self.store.config.position {
             self.store.config.window = size;
+            self.store.config.position = position;
             self.save_now();
         }
     }
@@ -218,8 +220,8 @@ fn start_size(saved: Option<WindowSize>) -> (f32, f32) {
     (w.min(max_w).max(MIN_WINDOW.0), h.min(max_h).max(MIN_WINDOW.1))
 }
 
-fn select_backend(size: (f32, f32)) -> Result<(), slint::PlatformError> {
-    let (x, y) = platform::initial_position(size.0, size.1);
+fn select_backend(size: (f32, f32), saved_pos: Option<WindowPos>) -> Result<(), slint::PlatformError> {
+    let (x, y) = platform::initial_position(size.0, size.1, saved_pos);
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("software".into())
@@ -242,7 +244,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
     let store = ConfigStore::load_beside_exe();
     let size = start_size(store.config.window);
-    select_backend(size)?;
+    select_backend(size, store.config.position)?;
     let ui = AppWindow::new()?;
     ui.window().set_size(slint::LogicalSize::new(size.0, size.1));
     if let Some(problem) = &store.problem {
