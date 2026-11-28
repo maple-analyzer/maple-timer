@@ -76,7 +76,7 @@ src/
   config.rs    config.toml 로드/저장 + 테스트
   sound.rs     사운드 전용 스레드 (사인파 PCM, PlaySound)
   platform.rs  Win32: 포커스 안 뺏는 창, 이동/크기 조절(Shift 비율), 단일 인스턴스
-  tray.rs      트레이 아이콘 + Exit 메뉴
+  tray.rs      트레이 아이콘 + Bring to Top / Exit 메뉴
 ui/
   app.slint         창, 제목줄, 2×2 배치(고정 좌표), 모서리 손잡이
   timer_card.slint  재사용 타이머 카드
@@ -84,3 +84,13 @@ ui/
   palette.slint     Catppuccin Mocha
 assets/        icon.ico, app.manifest(DPI), catppuccin-palette.json(원본)
 ```
+
+## Slint 버전: 1.19.1 이상
+
+1.18에는 소프트웨어 렌더러의 글자 캐시 버그가 있다. 오래 켜 두면(초마다 바뀌는 글자 기준 약 15분) 남은 시간이 화면에서 멈춘다.
+내부 값은 정상이고, 창 크기를 바꾸거나 재실행하면 돌아온다.
+
+- 원인: 글자의 "값이 바뀌면 다시 그려라" 감시 장치가 글자 모양 캐시 항목 안에 있다.
+  1.18은 캐시 항목 수 어림값이 1024를 넘으면 최근에 안 그린 항목을 통째로 지워서, 감시 장치도 같이 사라진다.
+- 1.19.1은 청소할 때 항목은 남기고 모양 데이터만 버린다.
+- 같은 창 코드를 쓰는 지뢰찾기(`~/workspace/hobby/mine`)에서 찾아 확인했다 (그쪽 roadmap.md 참고).

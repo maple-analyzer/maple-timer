@@ -7,7 +7,8 @@ edition = "2024"
 raw-window-handle = "0.6.2"
 serde = { version = "1.0.229", features = ["derive"] }
 # GPU 없이 소프트웨어 렌더러 + winit 백엔드만 사용 (빠른 시작, 적은 메모리)
-slint = { version = "1.18.1", default-features = false, features = [
+# 1.19.1 미만으로 내리지 말 것: 1.18은 오래 켜 두면 글자(남은 시간)가 화면에서 멈추는 버그가 있음 (README 참고)
+slint = { version = "1.19.1", default-features = false, features = [
     "std",
     "compat-1-2",
     "backend-winit",
@@ -30,7 +31,7 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 
 [build-dependencies]
-slint-build = "1.18.1"
+slint-build = "1.19.1"
 winresource = "0.1.34"
 
 [profile.release]
