@@ -5,12 +5,13 @@ import { TimerCard, TimerView, Phase, TimerAction } from "timer_card.slint";
 export { Chrome, DragKind, TimerView, Phase, TimerAction }
 
 export component AppWindow inherits Window {
-    // 기준 크기. 창 크기에 비례해 글자/여백이 커지고 작아진다 (k).
+    // 배율 기준 크기. 창 크기에 비례해 글자/여백이 커지고 작아진다 (k = 1일 때의 창 크기).
+    // 아래 값들(px * k)을 이 크기 기준으로 적어 두었을 뿐, 실제 창은 최소 크기(floor) 이상이라 k ≥ 약 1.39.
     out property <length> base-width: 260px;
     out property <length> base-height: 180px;
     // src/config.rs의 MIN_WINDOW와 같아야 한다.
-    out property <length> floor-width: 180px;
-    out property <length> floor-height: 125px;
+    out property <length> floor-width: 360px;
+    out property <length> floor-height: 250px;
 
     in property <[TimerView]> timers;
     in property <bool> blink;
@@ -26,8 +27,8 @@ export component AppWindow inherits Window {
     always-on-top: true;
     background: Palette.crust;
     default-font-family: Fonts.malgun-family;
-    preferred-width: root.base-width;
-    preferred-height: root.base-height;
+    preferred-width: root.floor-width;
+    preferred-height: root.floor-height;
     min-width: root.floor-width;
     min-height: root.floor-height;
 

@@ -16,7 +16,7 @@ pub const RUNE: usize = 1;
 pub const VIP: usize = 3;
 
 /// 최소 창 크기 (논리 px). ui/app.slint의 floor-width/floor-height와 같아야 한다.
-pub const MIN_WINDOW: (f32, f32) = (180.0, 125.0);
+pub const MIN_WINDOW: (f32, f32) = (360.0, 250.0);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

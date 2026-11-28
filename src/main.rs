@@ -20,8 +20,6 @@ use config::{ConfigStore, MIN_WINDOW, RUNE, TIMER_COUNT, VIP, WindowPos, WindowS
 use sound::{Effect, Sound};
 use timer::Countdown;
 
-/// ui/app.slint의 base-width/base-height와 같은 값 (저장된 크기가 없을 때)
-const BASE_SIZE: (f32, f32) = (260.0, 180.0);
 const TICK: Duration = Duration::from_millis(100);
 /// 완료 카드 깜빡임 주기 = TICK × 5 = 0.5초
 const BLINK_TICKS: u32 = 5;
@@ -212,7 +210,8 @@ fn core_action(a: TimerAction) -> timer::Action {
 
 /// 시작 크기 (논리 px): 저장된 크기를 최소 크기 ~ 화면 작업 영역 사이로 맞춘다.
 fn start_size(saved: Option<WindowSize>) -> (f32, f32) {
-    let (w, h) = saved.map_or(BASE_SIZE, |s| (s.width, s.height));
+    // 저장된 크기가 없으면 최소 크기로 시작한다 (글자가 잘 보이는지도 최소 크기 기준으로 본다).
+    let (w, h) = saved.map_or(MIN_WINDOW, |s| (s.width, s.height));
     let (max_w, max_h) = platform::work_area_logical();
     (w.min(max_w).max(MIN_WINDOW.0), h.min(max_h).max(MIN_WINDOW.1))
 }

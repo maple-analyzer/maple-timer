@@ -55,8 +55,8 @@ volume = 60          # 0~100, 이 프로그램의 소리만
 vip_auto = false     # 제목줄 [VIP 자동]
 
 [window]             # 마지막 창 크기 (논리 px), 자동 저장
-width = 260
-height = 180
+width = 360
+height = 250
 
 [[timers]]
 name = "경험치 쿠폰"
