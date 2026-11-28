@@ -2,8 +2,9 @@
 //!
 //! 이 프로그램은 자기 창의 스타일만 바꾼다. 다른 프로세스(게임)에는 어떤 접근도 하지 않는다.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
+use std::rc::Rc;
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -12,10 +13,11 @@ use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, MA_NOACTIVATE, SPI_GETWORKAREA,
-    STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW,
-    SetWindowPos, SystemParametersInfoW, WM_CAPTURECHANGED, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-    WM_STYLECHANGING, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, GetWindowRect, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HWND_TOPMOST,
+    MA_NOACTIVATE, SPI_GETWORKAREA, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, WM_CAPTURECHANGED, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WM_STYLECHANGING, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW,
 };
 use windows_sys::w;
 
@@ -138,6 +140,14 @@ unsafe extern "system" fn subclass_proc(
 ) -> LRESULT {
     match msg {
         WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
+        // 테두리 없는 창이라도 Windows는 창 가장자리 몇 px를 "크기 조절 테두리"로 판정한다.
+        // 그러면 가장자리에서 커서가 ↔/↕로 바뀌고, 그대로 끌면 Windows 기본 크기 조절이 시작된다
+        // (Shift 비율 유지가 안 되고 창이 활성화될 수 있음). 크기 조절은 모서리 손잡이로만 하므로 전부 창 안쪽으로 취급한다.
+        WM_NCHITTEST => {
+            let hit = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+            let border = (HTLEFT as LRESULT)..=(HTBOTTOMRIGHT as LRESULT);
+            return if border.contains(&hit) { HTCLIENT as LRESULT } else { hit };
+        }
         WM_STYLECHANGING if wparam as i32 == GWL_EXSTYLE => {
             let ss = unsafe { &mut *(lparam as *mut STYLESTRUCT) };
             ss.styleNew = with_forced_bits(ss.styleNew);
@@ -149,7 +159,10 @@ unsafe extern "system" fn subclass_proc(
             }
         }
         WM_LBUTTONUP | WM_CAPTURECHANGED if ACTIVE_DRAG.take().is_some() => {
-            DRAG_FINISHED.set(true);
+            // 창 메시지 처리 중에 앱 상태를 건드리지 않도록 이벤트 루프의 다음 차례로 미룬다.
+            if let Some(handler) = DRAG_FINISHED.with_borrow(Clone::clone) {
+                slint::Timer::single_shot(std::time::Duration::ZERO, move || handler());
+            }
         }
         _ => {}
     }
@@ -158,13 +171,13 @@ unsafe extern "system" fn subclass_proc(
 
 thread_local! {
     static ACTIVE_DRAG: Cell<Option<WindowDrag>> = const { Cell::new(None) };
-    /// 이동/크기 조절 드래그가 끝났음 (버튼을 놓음). 틱에서 확인하고 창 위치·크기를 저장한다.
-    static DRAG_FINISHED: Cell<bool> = const { Cell::new(false) };
+    /// 이동/크기 조절 드래그가 끝나면(버튼을 놓으면) 부를 함수 (창 위치·크기 저장)
+    static DRAG_FINISHED: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
 }
 
-/// 마지막 확인 이후 이동/크기 조절이 끝났으면 true (한 번 읽으면 지워짐).
-pub fn take_drag_finished() -> bool {
-    DRAG_FINISHED.replace(false)
+/// 이동/크기 조절이 끝날 때마다 `handler`를 부른다 (UI 스레드, 이벤트 루프에서).
+pub fn on_drag_finished(handler: impl Fn() + 'static) {
+    DRAG_FINISHED.set(Some(Rc::new(handler)));
 }
 
 /// 왼쪽 버튼을 누른 순간 호출. 버튼을 놓을 때까지 서브클래스가 창을 움직인다.

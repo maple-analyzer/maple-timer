@@ -113,9 +113,6 @@ impl App {
                 self.hwnd = Some(hwnd);
             }
         }
-        if platform::take_drag_finished() {
-            self.save_window_placement(ui);
-        }
 
         let now = Instant::now();
         let mut newly_finished = false;
@@ -294,6 +291,14 @@ fn main() -> Result<(), slint::PlatformError> {
         move |kind| {
             let Some(hwnd) = app.borrow().hwnd else { return };
             platform::begin_drag(hwnd, kind, MIN_WINDOW);
+        }
+    });
+    platform::on_drag_finished({
+        let (app, ui_weak) = (app.clone(), ui.as_weak());
+        move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                app.borrow_mut().save_window_placement(&ui);
+            }
         }
     });
     chrome.on_close(|| {
