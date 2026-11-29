@@ -6,17 +6,30 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+use crate::layout::{Anchor, CELLS, CardSize, Corner, Grid};
 use crate::timer::MAX_SECONDS;
 
-pub const TIMER_COUNT: usize = 4;
+pub const TIMER_COUNT: usize = CELLS;
 pub const FILE_NAME: &str = "config.toml";
 
-/// 칸 번호 (화면 배치: 0 1 / 2 3)
-pub const RUNE: usize = 1;
-pub const VIP: usize = 3;
+/// 칸 번호 = config.toml의 [[timers]] 순서 = 화면 순서 (왼쪽 위부터 3개씩 두 줄)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot {
+    Exp,
+    /// 유니온의 부·유니온의 행운 (보통 20분)
+    Union,
+    Rune,
+    #[allow(dead_code, reason = "코드에서 따로 쓰지 않지만 번호 순서를 위해 자리를 지킨다")]
+    Janus,
+    Fountain,
+    Vip,
+}
 
-/// 최소 창 크기 (논리 px). ui/app.slint의 floor-width/floor-height와 같아야 한다.
-pub const MIN_WINDOW: (f32, f32) = (360.0, 250.0);
+impl Slot {
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -25,31 +38,28 @@ pub struct Config {
     pub volume: u8,
     /// 룬 해제 타이머를 시작/반복하면 VIP 부스터 칸을 바로 알림 상태로
     pub vip_auto: bool,
-    /// 마지막 창 크기 (논리 px). 없으면 기본 크기.
-    pub window: Option<WindowSize>,
-    /// 마지막 창 위치 (화면 물리 px, 창 왼쪽 위). 없으면 화면 오른쪽 아래.
-    pub position: Option<WindowPos>,
+    /// 카드 한 장 크기 (논리 px). 없으면 최소 크기.
+    pub card: Option<CardSize>,
+    /// 창의 고정 꼭짓점 (화면 물리 px). 없으면 화면 오른쪽 아래.
+    pub anchor: Option<Anchor>,
+    /// 예전 형식의 창 크기(2×2 창 전체, 논리 px)와 창 왼쪽 위 위치. 읽기만 하고 `card`·`anchor`로 옮긴다.
+    #[serde(skip_serializing)]
+    window: Option<LegacySize>,
+    #[serde(skip_serializing)]
+    position: Option<LegacyPos>,
     pub timers: Vec<TimerConfig>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct WindowSize {
-    pub width: f32,
-    pub height: f32,
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+struct LegacySize {
+    width: f32,
+    height: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WindowPos {
-    pub x: i32,
-    pub y: i32,
-}
-
-impl WindowPos {
-    /// 말이 안 되는 값은 버린다. 화면 밖인지는 켤 때 모니터 기준으로 다시 맞춘다.
-    fn sanitized(self) -> Option<Self> {
-        let ok = |v: i32| v.abs() < 100_000;
-        (ok(self.x) && ok(self.y)).then_some(self)
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+struct LegacyPos {
+    x: i32,
+    y: i32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,37 +70,58 @@ pub struct TimerConfig {
     /// 끝났을 때 알림음 (false면 깜빡임만). 파일에 없으면 칸별 기본값.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sound: Option<bool>,
+    /// 화면에 보이는지 (트레이 메뉴 "타이머 켜기/끄기"). 파일에 없으면 칸별 기본값.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
 }
 
 impl TimerConfig {
     pub fn sound(&self) -> bool {
         self.sound.unwrap_or(true)
     }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled.unwrap_or(true)
+    }
 }
 
 impl Default for Config {
     fn default() -> Self {
-        let timer = |name: &str, seconds, sound| TimerConfig { name: name.to_owned(), seconds, sound: Some(sound) };
+        let timer = |name: &str, seconds, sound, enabled| TimerConfig {
+            name: name.to_owned(),
+            seconds,
+            sound: Some(sound),
+            enabled: Some(enabled),
+        };
         Self {
             volume: 60,
             vip_auto: false,
+            card: None,
+            anchor: None,
             window: None,
             position: None,
             timers: vec![
-                timer("경험치 쿠폰", 30 * 60, true),
+                timer("경험치 쿠폰", 30 * 60, true, true),
+                timer("유부행", 20 * 60, true, false),
                 // 룬은 15분 정각에 못 풀 때가 많아서 소리 없이 깜빡임만
-                timer("룬 해제", 15 * 60, false),
-                timer("야누스 재설치", 10 * 60, true),
-                timer("VIP 부스터", 60 + 50, true),
+                timer("룬 해제", 15 * 60, false, true),
+                timer("야누스 재설치", 10 * 60, true, true),
+                timer("파운틴 재설치", 55, true, false),
+                timer("VIP 부스터", 60 + 50, true, true),
             ],
         }
     }
 }
 
 impl Config {
-    /// 값 범위를 맞추고 타이머가 정확히 4개가 되게 한다.
+    /// 값 범위를 맞추고 타이머가 정확히 TIMER_COUNT개가 되게 한다 (모자라면 칸별 기본값으로 채움).
     fn normalized(mut self) -> Self {
         let defaults = Config::default().timers;
+        // v0.1.0 형식(경험치·룬·야누스·VIP 4개): 유부행·파운틴 자리를 기본값으로 끼워 새 순서로
+        if self.timers.len() == 4 {
+            self.timers.insert(Slot::Union.index(), defaults[Slot::Union.index()].clone());
+            self.timers.insert(Slot::Fountain.index(), defaults[Slot::Fountain.index()].clone());
+        }
         self.timers.truncate(TIMER_COUNT);
         for d in defaults.iter().skip(self.timers.len()) {
             self.timers.push(d.clone());
@@ -98,30 +129,28 @@ impl Config {
         for (t, d) in self.timers.iter_mut().zip(&defaults) {
             t.seconds = t.seconds.min(MAX_SECONDS);
             t.sound = t.sound.or(d.sound);
+            t.enabled = t.enabled.or(d.enabled);
+        }
+        // 하나는 항상 보여야 한다
+        if !self.timers.iter().any(TimerConfig::enabled) {
+            self.timers[Slot::Exp.index()].enabled = Some(true);
         }
         self.volume = self.volume.min(100);
-        self.window = self.window.and_then(WindowSize::sanitized);
-        self.position = self.position.and_then(WindowPos::sanitized);
+
+        // 예전 창 크기·위치 → 카드 크기·고정 꼭짓점. 예전 화면은 항상 2×2였고, 위치는 창 왼쪽 위였다.
+        let legacy_card = self.window.take().map(|w| Grid { cols: 2, rows: 2 }.card_of_window(w.width, w.height));
+        self.card = self.card.or(legacy_card).and_then(CardSize::sanitized);
+        let legacy_anchor = self.position.take().map(|p| Anchor { corner: Corner::TopLeft, x: p.x, y: p.y });
+        self.anchor = self.anchor.or(legacy_anchor).and_then(Anchor::sanitized);
         self
     }
 
     pub fn parse(text: &str) -> Result<Self, toml::de::Error> {
         toml::from_str::<Config>(text).map(Config::normalized)
     }
-}
 
-impl WindowSize {
-    /// 최소 크기 이상으로. 말이 안 되는 값(NaN, 음수, 비정상적으로 큰 값)은 버린다.
-    fn sanitized(self) -> Option<Self> {
-        let ok = |v: f32| v.is_finite() && v > 0.0 && v < 20_000.0;
-        (ok(self.width) && ok(self.height)).then(|| Self {
-            width: self.width.max(MIN_WINDOW.0).round(),
-            height: self.height.max(MIN_WINDOW.1).round(),
-        })
-    }
-
-    pub fn new(width: f32, height: f32) -> Option<Self> {
-        Self { width, height }.sanitized()
+    pub fn enabled(&self) -> [bool; TIMER_COUNT] {
+        std::array::from_fn(|i| self.timers[i].enabled())
     }
 }
 
@@ -182,6 +211,9 @@ impl ConfigStore {
 mod tests {
     use super::*;
 
+    const RUNE: usize = Slot::Rune.index();
+    const VIP: usize = Slot::Vip.index();
+
     fn temp_path(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("mca-test-{tag}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -192,11 +224,13 @@ mod tests {
     fn defaults_match_spec() {
         let c = Config::default();
         let secs: Vec<u32> = c.timers.iter().map(|t| t.seconds).collect();
-        assert_eq!(secs, vec![1800, 900, 600, 110]);
+        assert_eq!(secs, vec![1800, 1200, 900, 600, 55, 110]);
         let sounds: Vec<bool> = c.timers.iter().map(TimerConfig::sound).collect();
-        assert_eq!(sounds, vec![true, false, true, true]);
+        assert_eq!(sounds, vec![true, true, false, true, true, true]);
+        assert_eq!(c.enabled(), [true, false, true, true, false, true]);
         assert!(!c.vip_auto);
-        assert_eq!(c.window, None);
+        assert_eq!(c.card, None);
+        assert_eq!(c.anchor, None);
     }
 
     #[test]
@@ -208,15 +242,23 @@ mod tests {
         assert_eq!(c.timers[1], Config::default().timers[1]);
     }
 
-    /// 새 항목(sound, vip_auto, window)이 없는 예전 파일: 룬은 여전히 소리 없음이어야 한다.
+    /// v0.1.0 파일: 타이머 4개가 새 자리로 옮겨지고(룬은 여전히 소리 없음), 창 크기·위치도 이어진다.
     #[test]
-    fn old_format_file_gets_per_slot_defaults() {
+    fn v0_1_file_moves_to_the_new_order() {
         let old = r#"
 volume = 40
 
+[window]
+width = 402
+height = 266
+
+[position]
+x = 2150
+y = 1100
+
 [[timers]]
 name = "경험치 쿠폰"
-seconds = 1800
+seconds = 1700
 
 [[timers]]
 name = "룬 해제"
@@ -228,41 +270,69 @@ seconds = 600
 
 [[timers]]
 name = "VIP 부스터"
-seconds = 110
+seconds = 120
 "#;
         let c = Config::parse(old).unwrap();
+        let d = Config::default();
         assert_eq!(c.volume, 40);
-        assert_eq!(c.timers[RUNE].seconds, 930);
+        let names: Vec<&str> = c.timers.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["경험치 쿠폰", "유부행", "룬 해제", "야누스 재설치", "파운틴 재설치", "VIP 부스터"]);
+        let secs: Vec<u32> = c.timers.iter().map(|t| t.seconds).collect();
+        assert_eq!(secs, [1700, 1200, 930, 600, 55, 120]);
         assert!(!c.timers[RUNE].sound());
         assert!(c.timers[VIP].sound());
+        assert_eq!(c.enabled(), d.enabled());
         assert!(!c.vip_auto);
-        assert_eq!(c.window, None);
+
+        // 기본 배치(2×2)에서 예전과 같은 창 크기·같은 왼쪽 위 자리
+        let card = c.card.unwrap();
+        let (w, h) = Grid { cols: 2, rows: 2 }.window_of_card(card);
+        assert!((w - 402.0).abs() < 0.01 && (h - 266.0).abs() < 0.01);
+        assert_eq!(c.anchor, Some(Anchor { corner: Corner::TopLeft, x: 2150, y: 1100 }));
+
+        // 저장하면 예전 항목은 사라지고 새 항목만 남는다
+        let text = toml::to_string_pretty(&c).unwrap();
+        assert!(!text.contains("[window]") && !text.contains("[position]"));
+        assert_eq!(Config::parse(&text).unwrap(), c);
     }
 
     #[test]
-    fn explicit_sound_setting_wins_over_default() {
-        let text = "[[timers]]\nname=\"a\"\nseconds=1\nsound=false\n[[timers]]\nname=\"b\"\nseconds=1\nsound=true\n";
-        let c = Config::parse(text).unwrap();
+    fn explicit_settings_win_over_defaults() {
+        let mut text = String::new();
+        for i in 0..TIMER_COUNT {
+            text += &format!("[[timers]]\nname=\"t{i}\"\nseconds=1\nsound={}\nenabled={}\n", i == RUNE, i != 0);
+        }
+        let c = Config::parse(&text).unwrap();
         assert!(!c.timers[0].sound());
         assert!(c.timers[RUNE].sound());
+        assert_eq!(c.enabled(), [false, true, true, true, true, true]);
     }
 
     #[test]
-    fn window_size_is_clamped_and_garbage_dropped() {
-        let c = Config::parse("[window]\nwidth = 10\nheight = 300.4\n").unwrap();
-        assert_eq!(c.window, Some(WindowSize { width: MIN_WINDOW.0, height: 300.0 }));
-        let c = Config::parse("[window]\nwidth = -5\nheight = 300\n").unwrap();
-        assert_eq!(c.window, None);
+    fn at_least_one_card_stays_enabled() {
+        let mut text = String::new();
+        for _ in 0..TIMER_COUNT {
+            text += "[[timers]]\nname=\"t\"\nseconds=1\nenabled=false\n";
+        }
+        let c = Config::parse(&text).unwrap();
+        assert_eq!(c.enabled(), [true, false, false, false, false, false]);
     }
 
     #[test]
-    fn window_position_reads_negative_and_drops_garbage() {
+    fn card_size_is_clamped_and_garbage_dropped() {
+        let c = Config::parse("[card]\nwidth = 10\nheight = 300.5\n").unwrap();
+        assert_eq!(c.card, Some(CardSize { width: CardSize::min().width, height: 300.5 }));
+        let c = Config::parse("[card]\nwidth = -5\nheight = 300\n").unwrap();
+        assert_eq!(c.card, None);
+    }
+
+    #[test]
+    fn anchor_reads_negative_and_drops_garbage() {
         // 왼쪽/위쪽에 있는 보조 모니터는 좌표가 음수다
-        let c = Config::parse("[position]\nx = -1500\ny = 20\n").unwrap();
-        assert_eq!(c.position, Some(WindowPos { x: -1500, y: 20 }));
-        let c = Config::parse("[position]\nx = 99999999\ny = 0\n").unwrap();
-        assert_eq!(c.position, None);
-        assert_eq!(Config::default().position, None);
+        let c = Config::parse("[anchor]\ncorner = \"bottom-right\"\nx = -1500\ny = 20\n").unwrap();
+        assert_eq!(c.anchor, Some(Anchor { corner: Corner::BottomRight, x: -1500, y: 20 }));
+        let c = Config::parse("[anchor]\ncorner = \"top-left\"\nx = 99999999\ny = 0\n").unwrap();
+        assert_eq!(c.anchor, None);
     }
 
     #[test]
@@ -274,17 +344,18 @@ seconds = 110
         assert_eq!(store.config, Config::default());
         assert!(!path.exists(), "loading must not create the file");
 
-        store.config.timers[3].seconds = 120;
+        store.config.timers[VIP].seconds = 120;
+        store.config.timers[Slot::Union.index()].enabled = Some(true);
         store.config.vip_auto = true;
-        store.config.window = WindowSize::new(300.0, 200.0);
-        store.config.position = Some(WindowPos { x: -40, y: 900 });
+        store.config.card = CardSize { width: 200.0, height: 130.0 }.sanitized();
+        store.config.anchor = Some(Anchor { corner: Corner::BottomLeft, x: -40, y: 900 });
         store.save().unwrap();
         let reloaded = ConfigStore::load(path.clone());
         assert_eq!(reloaded.config, store.config);
         let _ = std::fs::remove_file(&path);
     }
 
-    /// 크기를 한 번도 안 바꾼 상태(window = None)로 저장해도 실패하지 않아야 한다.
+    /// 크기를 한 번도 안 바꾼 상태(card = None)로 저장해도 실패하지 않아야 한다.
     #[test]
     fn default_config_round_trips() {
         let path = temp_path("default-roundtrip");

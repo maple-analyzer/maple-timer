@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod cards;
 mod config;
+mod layout;
 mod platform;
 mod sound;
 mod timer;
@@ -16,9 +18,10 @@ use slint::winit_030::winit;
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 use windows_sys::Win32::Foundation::HWND;
 
-use config::{ConfigStore, MIN_WINDOW, RUNE, TIMER_COUNT, VIP, WindowPos, WindowSize};
+use cards::Cards;
+use config::{ConfigStore, Slot, TIMER_COUNT};
+use layout::{Anchor, CardSize, Grid};
 use sound::{Effect, Sound};
-use timer::Countdown;
 
 const TICK: Duration = Duration::from_millis(100);
 /// 완료 카드 깜빡임 주기 = TICK × 5 = 0.5초
@@ -26,12 +29,19 @@ const BLINK_TICKS: u32 = 5;
 /// 휠 조정 후 이 시간 동안 추가 조정이 없으면 config.toml 저장
 const SAVE_DELAY: Duration = Duration::from_millis(800);
 
+/// 트레이 메뉴 항목 하나의 상태: (체크 = 보임, 지금 누를 수 있음)
+type MenuState = [(bool, bool); TIMER_COUNT];
+
 struct App {
-    timers: Vec<Countdown>,
+    cards: Cards,
     store: ConfigStore,
     sound: Sound,
+    /// 화면에 보이는(켜진) 카드만, 칸 순서대로
     views: Rc<VecModel<TimerView>>,
     hwnd: Option<HWND>,
+    tray: Option<tray::Tray>,
+    /// 트레이 메뉴에 마지막으로 반영한 상태 (바뀐 항목만 다시 쓴다)
+    menu_shown: Option<MenuState>,
     save_pending: bool,
     blink_on: bool,
     blink_ticks: u32,
@@ -39,26 +49,53 @@ struct App {
 
 impl App {
     fn new(store: ConfigStore) -> Self {
-        let timers: Vec<Countdown> = store.config.timers.iter().map(|t| Countdown::new(t.seconds)).collect();
+        let presets = std::array::from_fn(|i| store.config.timers[i].seconds);
+        let cards = Cards::new(presets, store.config.enabled());
         let sound = Sound::spawn(store.config.volume);
         let mut app = Self {
-            timers,
+            cards,
             store,
             sound,
             views: Rc::new(VecModel::default()),
             hwnd: None,
+            tray: None,
+            menu_shown: None,
             save_pending: false,
             blink_on: false,
             blink_ticks: 0,
         };
-        let now = Instant::now();
-        let views: Vec<TimerView> = (0..TIMER_COUNT).map(|i| app.view(i, now)).collect();
-        app.views = Rc::new(VecModel::from(views));
+        app.views = Rc::new(VecModel::from(app.views_now(Instant::now())));
         app
     }
 
-    fn view(&self, i: usize, now: Instant) -> TimerView {
-        let t = &self.timers[i];
+    fn grid(&self) -> Grid {
+        layout::arrange(self.cards.enabled()).0
+    }
+
+    /// 지금 쓰는 카드 한 장 크기: 저장된 크기(없으면 최소)를 지금 모니터의 최대 이하로.
+    /// 저장된 값은 바꾸지 않는다 (작은 모니터로 잠깐 옮겨도 원래 크기를 잃지 않게).
+    fn card(&self) -> CardSize {
+        self.store.config.card.unwrap_or_else(CardSize::min).limited(self.max_card())
+    }
+
+    /// 6칸이 다 켜져도 창이 화면의 4분의 1 이하가 되는 카드 크기 (창이 있는 모니터 기준)
+    fn max_card(&self) -> CardSize {
+        CardSize::max_for(self.hwnd.map_or_else(platform::work_area_logical, platform::work_area_logical_of))
+    }
+
+    /// VIP 자동은 룬·VIP 카드가 둘 다 켜져 있어야 쓸 수 있다.
+    fn vip_available(&self) -> bool {
+        let on = self.cards.enabled();
+        on[Slot::Rune.index()] && on[Slot::Vip.index()]
+    }
+
+    fn views_now(&self, now: Instant) -> Vec<TimerView> {
+        let (_, cells) = layout::arrange(self.cards.enabled());
+        cells.iter().enumerate().filter_map(|(i, cell)| cell.map(|(col, row)| self.view(i, col, row, now))).collect()
+    }
+
+    fn view(&self, i: usize, col: usize, row: usize, now: Instant) -> TimerView {
+        let t = self.cards.timer(i);
         let (m, s) = timer::split_mm_ss(t.display_secs(now));
         TimerView {
             name: self.store.config.timers[i].name.as_str().into(),
@@ -66,20 +103,29 @@ impl App {
             seconds: format!("{s:02}").into(),
             phase: ui_phase(t.phase()),
             can_run: t.can_run(now),
+            slot: i as i32,
+            col: col as i32,
+            row: row as i32,
         }
     }
 
-    /// 상태를 화면·소리에 반영. 바뀐 카드만 다시 그린다.
+    /// 상태를 화면·소리·트레이 메뉴에 반영. 바뀐 카드만 다시 그린다.
     fn sync(&mut self, ui: &AppWindow, now: Instant) {
-        for i in 0..TIMER_COUNT {
-            let view = self.view(i, now);
-            if self.views.row_data(i).as_ref() != Some(&view) {
-                self.views.set_row_data(i, view);
+        let views = self.views_now(now);
+        if self.views.row_count() != views.len() {
+            self.views.set_vec(views);
+        } else {
+            for (j, view) in views.into_iter().enumerate() {
+                if self.views.row_data(j).as_ref() != Some(&view) {
+                    self.views.set_row_data(j, view);
+                }
             }
         }
 
-        // 알림은 두 가지로 나뉜다: 깜빡임(끝난 칸 전부) + 소리(소리 켜진 칸만, 몇 개든 한 줄기)
-        let finished = |i: &usize| self.timers[*i].phase() == timer::Phase::Finished;
+        // 알림은 두 가지로 나뉜다: 깜빡임(끝난 칸 전부) + 소리(소리 켜진 칸만, 몇 개든 한 줄기).
+        // 꺼진 카드는 항상 처음 상태라서 여기에 걸리지 않는다.
+        let timers = self.cards.timers();
+        let finished = |i: &usize| timers[*i].phase() == timer::Phase::Finished;
         let any_finished = (0..TIMER_COUNT).any(|i| finished(&i));
         let any_audible = (0..TIMER_COUNT).filter(finished).any(|i| self.store.config.timers[i].sound());
         self.sound.set_alarm(any_audible);
@@ -95,6 +141,21 @@ impl App {
             self.blink_on = false;
         }
         ui.set_blink(self.blink_on);
+        self.update_tray(false);
+    }
+
+    /// 트레이 메뉴의 체크·회색 표시를 맞춘다. `force`면 바뀌지 않은 항목도 다시 쓴다
+    /// (메뉴는 누르는 순간 체크를 스스로 뒤집으므로, 거절한 클릭 뒤에는 되돌려야 한다).
+    fn update_tray(&mut self, force: bool) {
+        let Some(tray) = &self.tray else { return };
+        let enabled = self.cards.enabled();
+        let state: MenuState = std::array::from_fn(|i| (enabled[i], self.cards.can_toggle(i)));
+        for (i, &(checked, clickable)) in state.iter().enumerate() {
+            if force || self.menu_shown.map(|shown| shown[i]) != Some(state[i]) {
+                tray.set_card(i, checked, clickable);
+            }
+        }
+        self.menu_shown = Some(state);
     }
 
     /// 끝나는 순간 바로 눈에 띄게 (다음 깜빡임 주기를 기다리지 않음)
@@ -107,17 +168,15 @@ impl App {
         if self.hwnd.is_none() {
             // winit 창은 이벤트 루프가 돈 뒤에 생기므로 처음 몇 틱 안에 잡는다.
             if let Some(hwnd) = platform::hwnd_of(ui.window()) {
-                platform::make_overlay(hwnd, self.store.config.position);
+                platform::make_overlay(hwnd, self.store.config.anchor);
                 self.hwnd = Some(hwnd);
+                // 시작 크기는 주 모니터 기준이었으니, 실제로 놓인 모니터의 최대 크기로 다시 맞춘다 (보통은 그대로)
+                platform::resize_around_anchor(hwnd, self.grid().window_of_card(self.card()), self.store.config.anchor);
             }
         }
 
         let now = Instant::now();
-        let mut newly_finished = false;
-        for t in &mut self.timers {
-            newly_finished |= t.tick(now);
-        }
-        if newly_finished {
+        if self.cards.tick(now) {
             self.flash_now();
         }
         self.sync(ui, now);
@@ -125,18 +184,15 @@ impl App {
 
     fn on_action(&mut self, ui: &AppWindow, index: usize, action: timer::Action) {
         let now = Instant::now();
-        if !self.timers[index].apply(action, now) {
+        let Some(pressed) = self.cards.press(index, action, self.store.config.vip_auto, now) else {
             return;
-        }
+        };
         // 효과음을 먼저 보낸다. 알림 켜기/끄기는 사운드 스레드가 효과음 직후에 반영한다.
         self.sound.effect(match action {
             timer::Action::Start | timer::Action::Resume | timer::Action::Repeat => Effect::Rise,
             timer::Action::Stop | timer::Action::Reset => Effect::Fall,
         });
-
-        // VIP 자동 알림: 룬을 새로 풀었을 때(시작/반복)만. 재개는 새로 푼 게 아니라서 제외.
-        let rune_released = index == RUNE && matches!(action, timer::Action::Start | timer::Action::Repeat);
-        if rune_released && self.store.config.vip_auto && self.timers[VIP].alert_now() {
+        if pressed.vip_alerted {
             self.flash_now();
         }
         self.sync(ui, now);
@@ -145,12 +201,12 @@ impl App {
     /// 설정값이 바뀌어 저장이 필요하면 true
     fn on_adjust(&mut self, ui: &AppWindow, index: usize, delta: i32) -> bool {
         let now = Instant::now();
-        let Some(changed) = self.timers[index].adjust(delta, now) else {
+        let Some(changed) = self.cards.adjust(index, delta, now) else {
             return false;
         };
         self.sync(ui, now);
         if changed == timer::Adjusted::Preset {
-            self.store.config.timers[index].seconds = self.timers[index].preset();
+            self.store.config.timers[index].seconds = self.cards.timer(index).preset();
             self.save_pending = true;
             return true;
         }
@@ -158,21 +214,57 @@ impl App {
     }
 
     fn toggle_vip_auto(&mut self, ui: &AppWindow) {
+        if !self.vip_available() {
+            return;
+        }
         let on = !self.store.config.vip_auto;
         self.store.config.vip_auto = on;
         ui.set_vip_auto(on);
         self.save_now();
     }
 
+    /// 트레이 메뉴 "타이머 켜기/끄기". 메뉴를 열어 둔 사이에 상태가 바뀌었을 수 있으니 여기서 다시 확인한다.
+    /// 카드 크기와 고정 꼭짓점은 그대로 두고 창만 늘이거나 줄인다 (그래서 다시 누르면 정확히 원래대로).
+    fn toggle_card(&mut self, ui: &AppWindow, index: usize) {
+        if index >= TIMER_COUNT || !self.cards.toggle(index) {
+            self.update_tray(true);
+            return;
+        }
+        self.store.config.timers[index].enabled = Some(self.cards.enabled()[index]);
+        self.apply_layout(ui);
+        if let Some(hwnd) = self.hwnd {
+            platform::resize_around_anchor(hwnd, self.grid().window_of_card(self.card()), self.store.config.anchor);
+        }
+        self.sync(ui, Instant::now());
+        self.save_now();
+    }
+
+    /// 켜진 카드에 따라 정해지는 화면 값들
+    fn apply_layout(&self, ui: &AppWindow) {
+        let grid = self.grid();
+        ui.set_cols(grid.cols as i32);
+        ui.set_rows(grid.rows as i32);
+        ui.set_vip_available(self.vip_available());
+    }
+
     /// 이동/크기 조절을 마친 순간(버튼을 놓을 때) 한 번만 저장한다. 바뀐 게 없으면 저장하지 않는다.
+    /// 옮기기만 했으면 카드 크기는 그대로 둔다 (창 크기를 되계산하면서 생기는 소수점 오차를 남기지 않게).
     fn save_window_placement(&mut self, ui: &AppWindow) {
         let window = ui.window();
-        let logical = window.size().to_logical(window.scale_factor());
-        let size = WindowSize::new(logical.width, logical.height).or(self.store.config.window);
-        let position = self.hwnd.map(platform::window_position).or(self.store.config.position);
-        if size != self.store.config.window || position != self.store.config.position {
-            self.store.config.window = size;
-            self.store.config.position = position;
+        let (physical, scale) = (window.size(), window.scale_factor());
+        let grid = self.grid();
+        let (w, h) = grid.window_of_card(self.card());
+        let unchanged = (w * scale).round() as u32 == physical.width && (h * scale).round() as u32 == physical.height;
+        let card = if unchanged {
+            self.store.config.card
+        } else {
+            let logical = physical.to_logical(scale);
+            grid.card_of_window(logical.width, logical.height).sanitized().or(self.store.config.card)
+        };
+        let anchor: Option<Anchor> = self.hwnd.map(platform::anchor_of).or(self.store.config.anchor);
+        if card != self.store.config.card || anchor != self.store.config.anchor {
+            self.store.config.card = card;
+            self.store.config.anchor = anchor;
             self.save_now();
         }
     }
@@ -208,16 +300,14 @@ fn core_action(a: TimerAction) -> timer::Action {
     }
 }
 
-/// 시작 크기 (논리 px): 저장된 크기를 최소 크기 ~ 화면 작업 영역 사이로 맞춘다.
-fn start_size(saved: Option<WindowSize>) -> (f32, f32) {
-    // 저장된 크기가 없으면 최소 크기로 시작한다 (글자가 잘 보이는지도 최소 크기 기준으로 본다).
-    let (w, h) = saved.map_or(MIN_WINDOW, |s| (s.width, s.height));
-    let (max_w, max_h) = platform::work_area_logical();
-    (w.min(max_w).max(MIN_WINDOW.0), h.min(max_h).max(MIN_WINDOW.1))
+/// 시작 크기 (논리 px): 카드 크기(최대 이하로 맞춤)와 켜진 줄 수로 정한다.
+/// 창이 생기기 전이라 주 모니터 기준이고, 창이 생긴 뒤에는 그 모니터 기준으로 다시 맞춘다.
+fn start_size(grid: Grid, card: CardSize) -> (f32, f32) {
+    grid.window_of_card(card.limited(CardSize::max_for(platform::work_area_logical())))
 }
 
-fn select_backend(size: (f32, f32), saved_pos: Option<WindowPos>) -> Result<(), slint::PlatformError> {
-    let (x, y) = platform::initial_position(size.0, size.1, saved_pos);
+fn select_backend(size: (f32, f32), anchor: Option<Anchor>) -> Result<(), slint::PlatformError> {
+    let (x, y) = platform::initial_position(size.0, size.1, anchor);
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("software".into())
@@ -239,16 +329,19 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     let store = ConfigStore::load_beside_exe();
-    let size = start_size(store.config.window);
-    select_backend(size, store.config.position)?;
+    let grid = layout::arrange(store.config.enabled()).0;
+    let size = start_size(grid, store.config.card.unwrap_or_else(CardSize::min));
+    select_backend(size, store.config.anchor)?;
     let ui = AppWindow::new()?;
     ui.window().set_size(slint::LogicalSize::new(size.0, size.1));
     if let Some(problem) = &store.problem {
         ui.set_notice(problem.as_str().into());
     }
     ui.set_vip_auto(store.config.vip_auto);
+    let names: Vec<String> = store.config.timers.iter().map(|t| t.name.clone()).collect();
 
     let app = Rc::new(RefCell::new(App::new(store)));
+    app.borrow().apply_layout(&ui);
     ui.set_timers(ModelRc::from(app.borrow().views.clone()));
 
     let save_timer = Rc::new(Timer::default());
@@ -282,14 +375,25 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
 
+    ui.on_toggle_card({
+        let (app, ui_weak) = (app.clone(), ui.as_weak());
+        move |index| {
+            if let Some(ui) = ui_weak.upgrade() {
+                app.borrow_mut().toggle_card(&ui, index as usize);
+            }
+        }
+    });
+
     let chrome = ui.global::<Chrome>();
     // 드래그 시작만 Slint에서 받고, 이후 추적·종료는 Win32 서브클래스가 처리한다
     // (커서가 창 밖으로 나가도 끊기지 않게).
     chrome.on_drag_start({
         let app = app.clone();
         move |kind| {
-            let Some(hwnd) = app.borrow().hwnd else { return };
-            platform::begin_drag(hwnd, kind, MIN_WINDOW);
+            let app = app.borrow();
+            let Some(hwnd) = app.hwnd else { return };
+            let grid = app.grid();
+            platform::begin_drag(hwnd, kind, grid.min_window(), grid.window_of_card(app.max_card()));
         }
     });
     platform::on_drag_finished({
@@ -316,15 +420,29 @@ fn main() -> Result<(), slint::PlatformError> {
     tick_timer.start(TimerMode::Repeated, TICK, start_ticking.clone());
     Timer::single_shot(Duration::ZERO, start_ticking);
 
-    let _tray = tray::install({
-        let ui_weak = ui.as_weak();
-        move || {
-            let Some(ui) = ui_weak.upgrade() else { return };
-            if let Some(hwnd) = platform::hwnd_of(ui.window()) {
-                platform::bring_to_top(hwnd);
+    // 트레이 메뉴는 다른 스레드에서 올 수 있으므로, 여기 넘기는 함수는 창 핸들(ui_weak)만 들고 UI 스레드에서 실행된다.
+    let tray = tray::install(
+        &names,
+        {
+            let ui_weak = ui.as_weak();
+            move || {
+                let Some(ui) = ui_weak.upgrade() else { return };
+                if let Some(hwnd) = platform::hwnd_of(ui.window()) {
+                    platform::bring_to_top(hwnd);
+                }
             }
-        }
-    });
+        },
+        {
+            let ui_weak = ui.as_weak();
+            move |index| {
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.invoke_toggle_card(index as i32);
+                }
+            }
+        },
+    );
+    app.borrow_mut().tray = tray;
+    app.borrow_mut().update_tray(true);
 
     ui.show()?;
     slint::run_event_loop()?;

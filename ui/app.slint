@@ -5,54 +5,59 @@ import { TimerCard, TimerView, Phase, TimerAction } from "timer_card.slint";
 export { Chrome, DragKind, TimerView, Phase, TimerAction }
 
 export component AppWindow inherits Window {
-    // 배율 기준 크기. 창 크기에 비례해 글자/여백이 커지고 작아진다 (k = 1일 때의 창 크기).
-    // 아래 값들(px * k)을 이 크기 기준으로 적어 두었을 뿐, 실제 창은 최소 크기(floor) 이상이라 k ≥ 약 1.39.
-    out property <length> base-width: 260px;
-    out property <length> base-height: 180px;
-    // src/config.rs의 MIN_WINDOW와 같아야 한다.
-    out property <length> floor-width: 360px;
-    out property <length> floor-height: 250px;
+    // k = 1일 때의 카드 한 장 크기, 여백, 제목줄 높이. src/layout.rs의 BASE_CARD/PAD/BAR와 같아야 한다.
+    // 창 크기에 비례해 글자/여백이 커지고 작아진다. 실제 창은 최소 크기 이상이라 k ≥ 약 1.39.
+    // 최소 크기는 켜진 줄 수에 따라 바뀌어서 Rust(창 끌기)에서 지킨다. 여기에 min-width를 두면
+    // 카드를 끄고 창을 줄일 때 Slint 쪽 최소값이 늦게 바뀌어 창이 안 줄어들 수 있다.
+    out property <length> base-card-w: 124px;
+    out property <length> base-card-h: 74px;
+    out property <length> base-pad: 4px;
+    out property <length> base-bar: 20px;
 
     in property <[TimerView]> timers;
     in property <bool> blink;
     in property <string> notice;
     in property <bool> vip-auto;
+    // VIP 자동을 쓸 수 있는지 (룬·VIP 카드가 둘 다 켜져 있을 때)
+    in property <bool> vip-available: true;
+    // 켜진 카드가 있는 열·행 수 (나머지는 접힘)
+    in property <int> cols: 2;
+    in property <int> rows: 2;
 
     callback action(int, TimerAction);
     callback adjust(int, int);
     callback toggle-vip-auto();
+    // 트레이 메뉴 "타이머 켜기/끄기" (Rust가 트레이에서 받아 부른다)
+    callback toggle-card(int);
 
     title: "메이플 재획용 타이머";
     no-frame: true;
     always-on-top: true;
     background: Palette.crust;
     default-font-family: Fonts.malgun-family;
-    preferred-width: root.floor-width;
-    preferred-height: root.floor-height;
-    min-width: root.floor-width;
-    min-height: root.floor-height;
 
     // k를 바인딩으로 두면 (창 크기 → k → 글자 크기 → 레이아웃 → 창 크기) 루프가 생겨서,
-    // 크기가 바뀔 때만 다시 계산한다.
+    // 크기나 줄 수가 바뀔 때만 다시 계산한다.
     property <float> k: 1;
     property <length> grip: 7px;
 
+    // k = 1일 때의 창 크기
+    property <length> base-width: root.cols * root.base-card-w + (root.cols + 1) * root.base-pad;
+    property <length> base-height: root.base-bar + root.rows * root.base-card-h + (root.rows + 1) * root.base-pad;
     pure function fit-scale() -> float {
         min(root.width / root.base-width, root.height / root.base-height)
     }
     init => { root.k = root.fit-scale(); }
     changed width => { root.k = root.fit-scale(); }
     changed height => { root.k = root.fit-scale(); }
+    changed cols => { root.k = root.fit-scale(); }
+    changed rows => { root.k = root.fit-scale(); }
 
     // 카드 자리는 창 크기로만 정한다 (카드 안 내용이 창 크기를 바꾸지 못하게 레이아웃을 쓰지 않음).
-    property <length> bar-h: 20px * root.k;
-    property <length> pad: 4px * root.k;
-    property <length> card-w: (root.width - 3 * root.pad) / 2;
-    property <length> card-h: (root.height - root.bar-h - 3 * root.pad) / 2;
-    property <length> col0: root.pad;
-    property <length> col1: 2 * root.pad + root.card-w;
-    property <length> row0: root.bar-h + root.pad;
-    property <length> row1: root.bar-h + 2 * root.pad + root.card-h;
+    property <length> bar-h: root.base-bar * root.k;
+    property <length> pad: root.base-pad * root.k;
+    property <length> card-w: (root.width - (root.cols + 1) * root.pad) / root.cols;
+    property <length> card-h: (root.height - root.bar-h - (root.rows + 1) * root.pad) / root.rows;
 
     // 맨 아래: 빈 곳 어디를 잡아도 창 이동
     DragArea { }
@@ -72,9 +77,11 @@ export component AppWindow inherits Window {
             width: max(0px, vip-chip.x - self.x - 4px * root.k);
             height: parent.height;
             text: root.notice != "" ? root.notice
+                : vip-chip.has-hover && !root.vip-available ? "룬·VIP 카드를 켜야 쓸 수 있음"
                 : vip-chip.has-hover ? "룬 시작·반복 때 VIP 알림"
                 : root.title;
             text-color: root.notice != "" ? Palette.peach
+                : vip-chip.has-hover && !root.vip-available ? Palette.overlay1
                 : vip-chip.has-hover ? Palette.mauve
                 : Palette.subtext0;
             font-size: 11px * root.k;
@@ -87,6 +94,7 @@ export component AppWindow inherits Window {
             height: parent.height - 2 * self.y;
             text: "VIP 자동";
             checked: root.vip-auto;
+            enabled: root.vip-available;
             k: root.k;
             toggled => {
                 root.toggle-vip-auto();
@@ -121,41 +129,18 @@ export component AppWindow inherits Window {
         }
     }
 
-    TimerCard {
-        x: root.col0; y: root.row0;
-        width: root.card-w; height: root.card-h;
-        view: root.timers[0];
+    // 켜진 카드만 들어온다. 꺼진 칸은 아무것도 그리지 않아 배경만 보이는 빈자리가 되고,
+    // 그려지지 않으니 버튼·휠 명령도 생기지 않는다.
+    for v in root.timers: TimerCard {
+        x: root.pad + v.col * (root.card-w + root.pad);
+        y: root.bar-h + root.pad + v.row * (root.card-h + root.pad);
+        width: root.card-w;
+        height: root.card-h;
+        view: v;
         blink: root.blink;
         k: root.k;
-        action(a) => { root.action(0, a); }
-        adjust(d) => { root.adjust(0, d); }
-    }
-    TimerCard {
-        x: root.col1; y: root.row0;
-        width: root.card-w; height: root.card-h;
-        view: root.timers[1];
-        blink: root.blink;
-        k: root.k;
-        action(a) => { root.action(1, a); }
-        adjust(d) => { root.adjust(1, d); }
-    }
-    TimerCard {
-        x: root.col0; y: root.row1;
-        width: root.card-w; height: root.card-h;
-        view: root.timers[2];
-        blink: root.blink;
-        k: root.k;
-        action(a) => { root.action(2, a); }
-        adjust(d) => { root.adjust(2, d); }
-    }
-    TimerCard {
-        x: root.col1; y: root.row1;
-        width: root.card-w; height: root.card-h;
-        view: root.timers[3];
-        blink: root.blink;
-        k: root.k;
-        action(a) => { root.action(3, a); }
-        adjust(d) => { root.adjust(3, d); }
+        action(a) => { root.action(v.slot, a); }
+        adjust(d) => { root.adjust(v.slot, d); }
     }
 
     // 맨 위: 네 모서리 크기 조절 손잡이 (Shift를 누른 채 끌면 비율 유지)

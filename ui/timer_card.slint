@@ -11,6 +11,10 @@ export struct TimerView {
     seconds: string,
     phase: Phase,
     can-run: bool,
+    // 칸 번호(명령을 보낼 곳)와 화면 자리 (꺼진 줄이 접힌 뒤의 열·행)
+    slot: int,
+    col: int,
+    row: int,
 }
 
 export component TimerCard inherits Rectangle {

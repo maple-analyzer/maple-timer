@@ -200,17 +200,21 @@ export component TimeCell inherits Rectangle {
 // 작은 체크 칸 + 글자. 누르면 toggled (상태는 바깥에서 관리).
 // 크기는 쓰는 쪽이 정하고, 안쪽도 고정 좌표라서 마우스를 올려도 아무것도 움직이지 않는다.
 // 세로 정렬: 체크 칸은 도형 중심, 글자는 잉크 중심(InkText)을 칸 한가운데에 맞춘다.
+// enabled가 false면 체크 칸·글자를 흐리게 그리고 눌러도 반응하지 않는다. 켜 둔 체크는 흐리게 남긴다.
+// 이유를 알려 줄 수 있게 마우스 올림(has-hover)은 그대로 알린다.
 export component CheckChip inherits Rectangle {
     in property <string> text;
     in property <bool> checked;
+    in property <bool> enabled: true;
     in property <float> k: 1;
     callback toggled;
     out property <bool> has-hover: ta.has-hover;
 
     property <length> box: 9px * root.k;
+    property <color> mark: root.enabled ? Palette.mauve : Palette.surface2;
 
     border-radius: 3px * root.k;
-    background: ta.has-hover ? Palette.surface0 : transparent;
+    background: ta.has-hover && root.enabled ? Palette.surface0 : transparent;
 
     box-rect := Rectangle {
         x: 5px * root.k;
@@ -220,15 +224,15 @@ export component CheckChip inherits Rectangle {
         height: root.box;
         border-radius: 2px * root.k;
         border-width: max(1px, 1px * root.k);
-        border-color: root.checked ? Palette.mauve : Palette.overlay0;
-        background: root.checked ? Palette.mauve : transparent;
+        border-color: root.checked ? root.mark : root.enabled ? Palette.overlay0 : Palette.surface2;
+        background: root.checked ? root.mark : transparent;
         if root.checked: Path {
             width: 100%;
             height: 100%;
             viewbox-width: 10;
             viewbox-height: 10;
             commands: "M 2 5.2 L 4.2 7.4 L 8 2.8";
-            stroke: Palette.crust;
+            stroke: root.enabled ? Palette.crust : Palette.overlay0;
             stroke-width: max(1px, 1.4px * root.k);
             fill: transparent;
         }
@@ -239,14 +243,16 @@ export component CheckChip inherits Rectangle {
         width: max(0px, root.width - self.x);
         height: root.height;
         text: root.text;
-        text-color: root.checked ? Palette.mauve : Palette.overlay1;
+        text-color: !root.enabled ? Palette.surface2 : root.checked ? Palette.mauve : Palette.overlay1;
         font-size: 10px * root.k;
     }
 
     ta := TouchArea {
-        mouse-cursor: MouseCursor.pointer;
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
         clicked => {
-            root.toggled();
+            if root.enabled {
+                root.toggled();
+            }
         }
     }
 }

@@ -8,7 +8,9 @@ use std::rc::Rc;
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect};
+use windows_sys::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, MonitorFromRect,
+};
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
@@ -22,7 +24,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use windows_sys::w;
 
 use crate::DragKind;
-use crate::config::WindowPos;
+use crate::layout::{Anchor, Corner, Rect};
 
 /// 항상 유지해야 하는 확장 스타일:
 /// - NOACTIVATE: 클릭해도 활성화(포커스 이동)되지 않음
@@ -43,9 +45,9 @@ pub fn hwnd_of(window: &slint::Window) -> Option<HWND> {
     }
 }
 
-/// 창을 '포커스 안 뺏는 항상-위 오버레이'로 만들고 저장된 위치에 둔다.
-/// 저장된 위치가 없으면 화면 우하단(작업 영역 기준).
-pub fn make_overlay(hwnd: HWND, saved: Option<WindowPos>) {
+/// 창을 '포커스 안 뺏는 항상-위 오버레이'로 만들고 고정 꼭짓점 기준 자리에 둔다.
+/// 저장된 꼭짓점이 없으면 화면 우하단(작업 영역 기준).
+pub fn make_overlay(hwnd: HWND, anchor: Option<Anchor>) {
     unsafe {
         // winit은 창 상태가 바뀔 때 확장 스타일을 통째로 다시 쓴다.
         // 서브클래스에서 그 변경을 가로채 필요한 비트를 항상 유지한다.
@@ -54,11 +56,9 @@ pub fn make_overlay(hwnd: HWND, saved: Option<WindowPos>) {
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, with_forced_bits(ex) as isize);
 
-        let (x, y) = match saved {
-            Some(pos) => on_screen_position(hwnd, pos),
-            None => bottom_right_position(hwnd),
-        };
-        SetWindowPos(hwnd, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        let r = rect_of(window_rect(hwnd));
+        let target = placed(hwnd, (r.width(), r.height()), anchor);
+        SetWindowPos(hwnd, HWND_TOPMOST, target.left, target.top, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
 }
 
@@ -70,60 +70,76 @@ pub fn bring_to_top(hwnd: HWND) {
     }
 }
 
-/// 지금 창의 왼쪽 위 좌표 (화면 물리 px)
-pub fn window_position(hwnd: HWND) -> WindowPos {
-    let r = window_rect(hwnd);
-    WindowPos { x: r.left, y: r.top }
+/// 카드를 켜고 끈 뒤: 창 크기를 `logical`(논리 px)로 바꾸고, 고정 꼭짓점은 제자리에 둔다.
+pub fn resize_around_anchor(hwnd: HWND, logical: (f32, f32), anchor: Option<Anchor>) {
+    let size = (scaled_f(hwnd, logical.0), scaled_f(hwnd, logical.1));
+    let r = placed(hwnd, size, anchor);
+    unsafe {
+        SetWindowPos(hwnd, std::ptr::null_mut(), r.left, r.top, r.width(), r.height(), SWP_NOZORDER | SWP_NOACTIVATE);
+    }
 }
 
-/// 저장된 위치를 그 자리에서 가장 가까운 모니터의 작업 영역 안으로 맞춘다.
-/// 모니터를 빼거나 해상도를 바꿔서 화면 밖이 되었으면 보이는 곳까지 끌어온다.
-fn on_screen_position(hwnd: HWND, pos: WindowPos) -> (i32, i32) {
-    let r = window_rect(hwnd);
-    let size = (r.right - r.left, r.bottom - r.top);
-    let target = RECT { left: pos.x, top: pos.y, right: pos.x + size.0, bottom: pos.y + size.1 };
+/// 지금 창 자리에서 고를 고정 꼭짓점 (창이 있는 모니터의 작업 영역 기준)
+pub fn anchor_of(hwnd: HWND) -> Anchor {
+    let r = rect_of(window_rect(hwnd));
+    Anchor::of(r, monitor_work_area(r))
+}
+
+/// 고정 꼭짓점 기준으로 `size`(물리 px) 크기 창이 놓일 자리.
+/// 그 자리에서 가장 가까운 모니터의 작업 영역 밖으로 나가면 안으로 끌어온다
+/// (모니터를 빼거나 해상도를 바꿨을 때, 또는 창이 넓어져 화면 끝을 넘을 때). 저장된 꼭짓점은 바꾸지 않는다.
+fn placed(hwnd: HWND, size: (i32, i32), anchor: Option<Anchor>) -> Rect {
+    let anchor = anchor.unwrap_or_else(|| default_anchor(scaled(hwnd, SCREEN_MARGIN)));
+    let want = anchor.rect(size);
+    want.clamped_into(monitor_work_area(want))
+}
+
+/// 저장된 꼭짓점이 없을 때: 주 모니터 작업 영역의 오른쪽 아래에서 여백만큼 안쪽
+fn default_anchor(margin: i32) -> Anchor {
+    let area = work_area();
+    Anchor { corner: Corner::BottomRight, x: area.right - margin, y: area.bottom - margin }
+}
+
+/// `r`과 가장 많이 겹치는(없으면 가장 가까운) 모니터의 작업 영역
+fn monitor_work_area(r: Rect) -> Rect {
+    let target = RECT { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+    work_area_of(unsafe { MonitorFromRect(&target, MONITOR_DEFAULTTONEAREST) })
+}
+
+/// 점 `p`가 있는(없으면 가장 가까운) 모니터의 작업 영역
+fn monitor_work_area_at(p: POINT) -> Rect {
+    work_area_of(unsafe { MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST) })
+}
+
+fn work_area_of(monitor: HMONITOR) -> Rect {
     let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
     info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-    let area = unsafe {
-        let monitor = MonitorFromRect(&target, MONITOR_DEFAULTTONEAREST);
-        if GetMonitorInfoW(monitor, &mut info) != 0 { info.rcWork } else { work_area() }
-    };
-    clamp_into((pos.x, pos.y), size, area)
+    rect_of(if unsafe { GetMonitorInfoW(monitor, &mut info) } != 0 { info.rcWork } else { work_area() })
 }
 
-/// 창 전체가 `area` 안에 들어오게 왼쪽 위 좌표를 맞춘다. 창이 더 크면 왼쪽/위를 맞춘다.
-fn clamp_into(pos: (i32, i32), size: (i32, i32), area: RECT) -> (i32, i32) {
-    let fit = |p: i32, len: i32, lo: i32, hi: i32| p.min(hi - len).max(lo);
-    (fit(pos.0, size.0, area.left, area.right), fit(pos.1, size.1, area.top, area.bottom))
+/// 창이 있는 모니터의 작업 영역 크기 (논리 px). 카드 최대 크기의 기준.
+pub fn work_area_logical_of(hwnd: HWND) -> (f32, f32) {
+    let area = monitor_work_area(rect_of(window_rect(hwnd)));
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    let scale = if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 };
+    (area.width() as f32 / scale, area.height() as f32 / scale)
 }
 
 /// 창이 만들어지기 전에 쓸 대략적인 위치 (첫 화면이 엉뚱한 곳에 깜빡이지 않게).
 /// 정확한 위치는 창이 생긴 뒤 `make_overlay`가 다시 맞춘다.
-pub fn initial_position(logical_w: f32, logical_h: f32, saved: Option<WindowPos>) -> (i32, i32) {
-    if let Some(pos) = saved {
-        return (pos.x, pos.y);
-    }
+pub fn initial_position(logical_w: f32, logical_h: f32, anchor: Option<Anchor>) -> (i32, i32) {
     let scale = unsafe { GetDpiForSystem() } as f32 / 96.0;
-    let w = (logical_w * scale).round() as i32;
-    let h = (logical_h * scale).round() as i32;
-    let m = (SCREEN_MARGIN as f32 * scale).round() as i32;
-    let area = work_area();
-    (area.right - w - m, area.bottom - h - m)
+    let size = ((logical_w * scale).round() as i32, (logical_h * scale).round() as i32);
+    let anchor = anchor.unwrap_or_else(|| default_anchor((SCREEN_MARGIN as f32 * scale).round() as i32));
+    let r = anchor.rect(size);
+    (r.left, r.top)
 }
 
-/// 화면 작업 영역(작업표시줄 제외) 크기에서 여백을 뺀 값 (논리 px). 저장된 창 크기의 상한.
+/// 주 모니터 작업 영역(작업표시줄 제외) 크기 (논리 px). 창이 생기기 전, 시작 크기의 상한 기준.
 pub fn work_area_logical() -> (f32, f32) {
     let scale = unsafe { GetDpiForSystem() } as f32 / 96.0;
-    let area = work_area();
-    let margin = 2.0 * SCREEN_MARGIN as f32;
-    ((area.right - area.left) as f32 / scale - margin, (area.bottom - area.top) as f32 / scale - margin)
-}
-
-fn bottom_right_position(hwnd: HWND) -> (i32, i32) {
-    let rect = window_rect(hwnd);
-    let m = scaled(hwnd, SCREEN_MARGIN);
-    let area = work_area();
-    (area.right - (rect.right - rect.left) - m, area.bottom - (rect.bottom - rect.top) - m)
+    let area = rect_of(work_area());
+    (area.width() as f32 / scale, area.height() as f32 / scale)
 }
 
 fn with_forced_bits(ex: u32) -> u32 {
@@ -181,20 +197,31 @@ pub fn on_drag_finished(handler: impl Fn() + 'static) {
 }
 
 /// 왼쪽 버튼을 누른 순간 호출. 버튼을 놓을 때까지 서브클래스가 창을 움직인다.
-/// `min_logical`: 최소 크기 (논리 px)
-pub fn begin_drag(hwnd: HWND, kind: DragKind, min_logical: (f32, f32)) {
-    let min_size = (scaled(hwnd, min_logical.0.round() as i32), scaled(hwnd, min_logical.1.round() as i32));
-    ACTIVE_DRAG.set(Some(WindowDrag { kind, start_cursor: cursor_pos(), start_rect: window_rect(hwnd), min_size }));
+/// `min_logical`/`max_logical`: 최소·최대 크기 (논리 px)
+pub fn begin_drag(hwnd: HWND, kind: DragKind, min_logical: (f32, f32), max_logical: (f32, f32)) {
+    let start_rect = window_rect(hwnd);
+    ACTIVE_DRAG.set(Some(WindowDrag {
+        kind,
+        start_cursor: cursor_pos(),
+        start_rect,
+        min_size: (scaled_f(hwnd, min_logical.0), scaled_f(hwnd, min_logical.1)),
+        max_size: (scaled_f(hwnd, max_logical.0), scaled_f(hwnd, max_logical.1)),
+        area: monitor_work_area(rect_of(start_rect)),
+    }));
 }
 
 /// 마우스로 창 이동/크기 조절. Windows 기본 이동 루프는 창을 활성화할 수 있어서 직접 계산한다.
+/// 창은 항상 한 모니터의 작업 영역 안에 있게 한다 (작업표시줄 위나 화면 밖으로 못 나감).
 #[derive(Clone, Copy)]
 struct WindowDrag {
     kind: DragKind,
     start_cursor: POINT,
     start_rect: RECT,
-    /// 최소 크기 (물리 px)
+    /// 최소·최대 크기 (물리 px)
     min_size: (i32, i32),
+    max_size: (i32, i32),
+    /// 크기 조절을 시작한 모니터의 작업 영역 (크기 조절은 이 안에서만)
+    area: Rect,
 }
 
 impl WindowDrag {
@@ -206,12 +233,18 @@ impl WindowDrag {
 
         let (grow_left, grow_up) = match self.kind {
             DragKind::Move => {
+                // 커서가 있는 모니터 안으로. 모니터 경계에서는 커서가 넘어가는 순간 창도 그 모니터로 넘어간다
+                // (창이 큰 쪽 모니터를 따라가게 하면, 커서는 이미 옆 모니터인데 창이 안 따라오는 구간이 생긴다).
+                let want = rect_of(r);
+                let want =
+                    Rect { left: want.left + dx, top: want.top + dy, right: want.right + dx, bottom: want.bottom + dy };
+                let to = want.clamped_into(monitor_work_area_at(c));
                 unsafe {
                     SetWindowPos(
                         hwnd,
                         std::ptr::null_mut(),
-                        r.left + dx,
-                        r.top + dy,
+                        to.left,
+                        to.top,
                         0,
                         0,
                         SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
@@ -228,7 +261,14 @@ impl WindowDrag {
         // 잡은 모서리 쪽으로 끌면 커지게 부호를 맞춘다
         let start = (r.right - r.left, r.bottom - r.top);
         let want = (start.0 + if grow_left { -dx } else { dx }, start.1 + if grow_up { -dy } else { dy });
-        let (w, h) = resized(start, want, self.min_size, keep_ratio);
+        // 반대편 모서리는 고정이니, 잡은 쪽으로 화면 끝까지만 커질 수 있다
+        let a = self.area;
+        let room = (
+            if grow_left { r.right - a.left } else { a.right - r.left },
+            if grow_up { r.bottom - a.top } else { a.bottom - r.top },
+        );
+        let max = (self.max_size.0.min(room.0), self.max_size.1.min(room.1));
+        let (w, h) = resized(start, want, self.min_size, max, keep_ratio);
 
         // 잡은 모서리만 움직이고 반대편 모서리는 고정
         let left = if grow_left { r.right - w } else { r.left };
@@ -239,13 +279,15 @@ impl WindowDrag {
     }
 }
 
-/// 새 창 크기 계산 (물리 px). 비율 유지 시 더 많이 끈 쪽을 따라가고, 최소 크기는 항상 지킨다.
-fn resized(start: (i32, i32), want: (i32, i32), min: (i32, i32), keep_ratio: bool) -> (i32, i32) {
+/// 새 창 크기 계산 (물리 px). 비율 유지 시 더 많이 끈 쪽을 따라간다.
+/// 최소·최대 크기를 지키고, 둘이 부딪히면(화면 끝에 붙어 공간이 모자랄 때) 최대 쪽을 따른다.
+fn resized(start: (i32, i32), want: (i32, i32), min: (i32, i32), max: (i32, i32), keep_ratio: bool) -> (i32, i32) {
     if !keep_ratio || start.0 <= 0 || start.1 <= 0 {
-        return (want.0.max(min.0), want.1.max(min.1));
+        return (want.0.max(min.0).min(max.0), want.1.max(min.1).min(max.1));
     }
     let (sw, sh) = (start.0 as f64, start.1 as f64);
     let scale = (want.0 as f64 / sw).max(want.1 as f64 / sh).max(min.0 as f64 / sw).max(min.1 as f64 / sh);
+    let scale = scale.min(max.0 as f64 / sw).min(max.1 as f64 / sh);
     ((sw * scale).round() as i32, (sh * scale).round() as i32)
 }
 
@@ -264,6 +306,17 @@ fn scaled(hwnd: HWND, px: i32) -> i32 {
     let dpi = unsafe { GetDpiForWindow(hwnd) };
     let dpi = if dpi == 0 { 96 } else { dpi as i32 };
     px * dpi / 96
+}
+
+/// 논리 px → 이 창의 DPI 기준 물리 px
+fn scaled_f(hwnd: HWND, logical: f32) -> i32 {
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    let dpi = if dpi == 0 { 96.0 } else { dpi as f32 };
+    (logical * dpi / 96.0).round() as i32
+}
+
+fn rect_of(r: RECT) -> Rect {
+    Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
 }
 
 fn cursor_pos() -> POINT {
@@ -286,29 +339,27 @@ fn work_area() -> RECT {
 
 #[cfg(test)]
 mod tests {
-    use super::{RECT, clamp_into, resized};
+    use super::resized;
+
+    const NO_MAX: (i32, i32) = (10_000, 10_000);
 
     #[test]
-    fn saved_position_is_pulled_back_on_screen() {
-        let area = RECT { left: 0, top: 0, right: 2560, bottom: 1392 };
-        // 화면 안이면 그대로
-        assert_eq!(clamp_into((100, 200), (300, 200), area), (100, 200));
-        // 오른쪽/아래로 벗어나면 끝에 붙임
-        assert_eq!(clamp_into((2500, 1300), (300, 200), area), (2260, 1192));
-        // 사라진 왼쪽 모니터 좌표(음수)면 왼쪽 끝으로
-        assert_eq!(clamp_into((-1500, 50), (300, 200), area), (0, 50));
+    fn free_resize_respects_minimum_and_maximum() {
+        assert_eq!(resized((260, 180), (300, 100), (180, 125), NO_MAX, false), (300, 125));
+        assert_eq!(resized((260, 180), (900, 900), (180, 125), (600, 400), false), (600, 400));
     }
 
     #[test]
-    fn free_resize_respects_minimum() {
-        assert_eq!(resized((260, 180), (300, 100), (180, 125), false), (300, 125));
+    fn ratio_resize_stops_at_maximum_and_keeps_ratio() {
+        // 가로가 먼저 한계(390)에 닿으면 세로도 같은 비율에서 멈춘다
+        assert_eq!(resized((260, 180), (1000, 1000), (180, 125), (390, 1000), true), (390, 270));
     }
 
     #[test]
     fn ratio_resize_follows_larger_pull_and_keeps_ratio() {
-        assert_eq!(resized((260, 180), (520, 200), (180, 125), true), (520, 360));
-        assert_eq!(resized((260, 180), (270, 360), (180, 125), true), (520, 360));
+        assert_eq!(resized((260, 180), (520, 200), (180, 125), NO_MAX, true), (520, 360));
+        assert_eq!(resized((260, 180), (270, 360), (180, 125), NO_MAX, true), (520, 360));
         // 줄일 때도 최소 크기 밑으로는 안 내려가고 비율은 유지
-        assert_eq!(resized((260, 180), (10, 10), (180, 125), true), (181, 125));
+        assert_eq!(resized((260, 180), (10, 10), (180, 125), NO_MAX, true), (181, 125));
     }
 }
