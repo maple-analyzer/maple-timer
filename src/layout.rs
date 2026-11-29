@@ -183,10 +183,8 @@ impl Anchor {
         let top = if bottom { self.y - size.1 } else { self.y };
         Rect { left, top, right: left + size.0, bottom: top + size.1 }
     }
-}
 
-impl Anchor {
-    /// 말이 안 되는 좌표는 버린다. 화면 밖인지는 창을 놓을 때 모니터 기준으로 다시 맞춘다.
+    /// 말이 안 되는 좌표는 버린다. 화면 밖인지는 창을 놓을 때 다시 맞춘다.
     pub fn sanitized(self) -> Option<Self> {
         let ok = |v: i32| v.abs() < 100_000;
         (ok(self.x) && ok(self.y)).then_some(self)
@@ -338,7 +336,7 @@ mod tests {
         let r = |l, t| Rect { left: l, top: t, right: l + 300, bottom: t + 200 };
         assert_eq!(r(100, 200).clamped_into(a), r(100, 200));
         assert_eq!(r(2500, 1300).clamped_into(a), r(2260, 1192));
-        // 사라진 왼쪽 모니터 좌표(음수)면 왼쪽 끝으로
+        // 화면 왼쪽 밖(음수)이면 왼쪽 끝으로
         assert_eq!(r(-1500, 50).clamped_into(a), r(0, 50));
     }
 }

@@ -42,13 +42,14 @@ impl Cards {
         if *self.enabled.get(i)? { self.timers.get_mut(i) } else { None }
     }
 
-    /// 지금 켜고 끌 수 있는지 (트레이 메뉴 항목을 누를 수 있는지)
+    /// 지금 켜고 끌 수 있는지 (트레이 메뉴 항목을 누를 수 있는지). 없는 번호면 false.
     pub fn can_toggle(&self, i: usize) -> bool {
-        if !self.enabled[i] {
+        let Some(&on) = self.enabled.get(i) else { return false };
+        if !on {
             return true;
         }
-        let on = self.enabled.iter().filter(|&&e| e).count();
-        self.timers[i].phase() == Phase::Idle && on > 1
+        let on_count = self.enabled.iter().filter(|&&e| e).count();
+        self.timers[i].phase() == Phase::Idle && on_count > 1
     }
 
     /// 켜고 끄기. 지금 바꿀 수 없으면 그대로 두고 false.

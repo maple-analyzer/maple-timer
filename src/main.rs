@@ -72,15 +72,17 @@ impl App {
         layout::arrange(self.cards.enabled()).0
     }
 
-    /// 지금 쓰는 카드 한 장 크기: 저장된 크기(없으면 최소)를 지금 모니터의 최대 이하로.
-    /// 저장된 값은 바꾸지 않는다 (작은 모니터로 잠깐 옮겨도 원래 크기를 잃지 않게).
+    /// 지금 쓰는 카드 한 장 크기: 저장된 크기(없으면 최소)를 최대 이하로.
+    /// 저장된 값은 바꾸지 않는다 (해상도를 잠깐 낮춰도 원래 크기를 잃지 않게).
     fn card(&self) -> CardSize {
-        self.store.config.card.unwrap_or_else(CardSize::min).limited(self.max_card())
+        capped_card(self.store.config.card, self.hwnd)
     }
 
-    /// 6칸이 다 켜져도 창이 화면의 4분의 1 이하가 되는 카드 크기 (창이 있는 모니터 기준)
-    fn max_card(&self) -> CardSize {
-        CardSize::max_for(self.hwnd.map_or_else(platform::work_area_logical, platform::work_area_logical_of))
+    /// 창을 지금 카드 크기·켜진 줄 수에 맞는 크기로, 고정 꼭짓점 자리에 둔다.
+    fn fit_window(&self) {
+        if let Some(hwnd) = self.hwnd {
+            platform::resize_around_anchor(hwnd, self.grid().window_of_card(self.card()), self.store.config.anchor);
+        }
     }
 
     /// VIP 자동은 룬·VIP 카드가 둘 다 켜져 있어야 쓸 수 있다.
@@ -168,10 +170,9 @@ impl App {
         if self.hwnd.is_none() {
             // winit 창은 이벤트 루프가 돈 뒤에 생기므로 처음 몇 틱 안에 잡는다.
             if let Some(hwnd) = platform::hwnd_of(ui.window()) {
-                platform::make_overlay(hwnd, self.store.config.anchor);
+                platform::make_overlay(hwnd);
                 self.hwnd = Some(hwnd);
-                // 시작 크기는 주 모니터 기준이었으니, 실제로 놓인 모니터의 최대 크기로 다시 맞춘다 (보통은 그대로)
-                platform::resize_around_anchor(hwnd, self.grid().window_of_card(self.card()), self.store.config.anchor);
+                self.fit_window();
             }
         }
 
@@ -226,15 +227,13 @@ impl App {
     /// 트레이 메뉴 "타이머 켜기/끄기". 메뉴를 열어 둔 사이에 상태가 바뀌었을 수 있으니 여기서 다시 확인한다.
     /// 카드 크기와 고정 꼭짓점은 그대로 두고 창만 늘이거나 줄인다 (그래서 다시 누르면 정확히 원래대로).
     fn toggle_card(&mut self, ui: &AppWindow, index: usize) {
-        if index >= TIMER_COUNT || !self.cards.toggle(index) {
+        if !self.cards.toggle(index) {
             self.update_tray(true);
             return;
         }
         self.store.config.timers[index].enabled = Some(self.cards.enabled()[index]);
         self.apply_layout(ui);
-        if let Some(hwnd) = self.hwnd {
-            platform::resize_around_anchor(hwnd, self.grid().window_of_card(self.card()), self.store.config.anchor);
-        }
+        self.fit_window();
         self.sync(ui, Instant::now());
         self.save_now();
     }
@@ -247,25 +246,26 @@ impl App {
         ui.set_vip_available(self.vip_available());
     }
 
-    /// 이동/크기 조절을 마친 순간(버튼을 놓을 때) 한 번만 저장한다. 바뀐 게 없으면 저장하지 않는다.
-    /// 옮기기만 했으면 카드 크기는 그대로 둔다 (창 크기를 되계산하면서 생기는 소수점 오차를 남기지 않게).
-    fn save_window_placement(&mut self, ui: &AppWindow) {
-        let window = ui.window();
-        let (physical, scale) = (window.size(), window.scale_factor());
-        let grid = self.grid();
-        let (w, h) = grid.window_of_card(self.card());
-        let unchanged = (w * scale).round() as u32 == physical.width && (h * scale).round() as u32 == physical.height;
-        let card = if unchanged {
-            self.store.config.card
+    /// 창을 옮기거나 크기를 바꾼 드래그가 끝난 순간(버튼을 놓을 때) 한 번만 저장한다. 바뀐 게 없으면 저장하지 않는다.
+    /// 옮기기만 했으면 카드 크기는 그대로 둔다. 크기를 바꿨으면 창 크기에서 카드 크기를 구하고(최대 이하로),
+    /// 창을 그 카드 크기에 딱 맞춘다. 그래야 카드를 켜고 꺼도 정확히 같은 크기로 돌아온다.
+    fn save_window_placement(&mut self, resized: bool) {
+        let Some(hwnd) = self.hwnd else { return };
+        let config = &self.store.config;
+        let card = if resized {
+            let (w, h) = platform::window_size_logical(hwnd);
+            self.grid().card_of_window(w, h).sanitized().map(|c| c.limited(max_card(Some(hwnd)))).or(config.card)
         } else {
-            let logical = physical.to_logical(scale);
-            grid.card_of_window(logical.width, logical.height).sanitized().or(self.store.config.card)
+            config.card
         };
-        let anchor: Option<Anchor> = self.hwnd.map(platform::anchor_of).or(self.store.config.anchor);
-        if card != self.store.config.card || anchor != self.store.config.anchor {
+        let anchor = Some(platform::anchor_of(hwnd));
+        if card != config.card || anchor != config.anchor {
             self.store.config.card = card;
             self.store.config.anchor = anchor;
             self.save_now();
+        }
+        if resized {
+            self.fit_window();
         }
     }
 
@@ -300,14 +300,18 @@ fn core_action(a: TimerAction) -> timer::Action {
     }
 }
 
-/// 시작 크기 (논리 px): 카드 크기(최대 이하로 맞춤)와 켜진 줄 수로 정한다.
-/// 창이 생기기 전이라 주 모니터 기준이고, 창이 생긴 뒤에는 그 모니터 기준으로 다시 맞춘다.
-fn start_size(grid: Grid, card: CardSize) -> (f32, f32) {
-    grid.window_of_card(card.limited(CardSize::max_for(platform::work_area_logical())))
+/// 6칸이 다 켜져도 창이 화면의 4분의 1 이하가 되는 카드 크기
+fn max_card(hwnd: Option<HWND>) -> CardSize {
+    CardSize::max_for(platform::work_area_logical(hwnd))
+}
+
+/// 저장된 카드 크기(없으면 최소)를 최대 이하로
+fn capped_card(saved: Option<CardSize>, hwnd: Option<HWND>) -> CardSize {
+    saved.unwrap_or_else(CardSize::min).limited(max_card(hwnd))
 }
 
 fn select_backend(size: (f32, f32), anchor: Option<Anchor>) -> Result<(), slint::PlatformError> {
-    let (x, y) = platform::initial_position(size.0, size.1, anchor);
+    let (x, y) = platform::initial_position(size, anchor);
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("software".into())
@@ -330,7 +334,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
     let store = ConfigStore::load_beside_exe();
     let grid = layout::arrange(store.config.enabled()).0;
-    let size = start_size(grid, store.config.card.unwrap_or_else(CardSize::min));
+    let size = grid.window_of_card(capped_card(store.config.card, None));
     select_backend(size, store.config.anchor)?;
     let ui = AppWindow::new()?;
     ui.window().set_size(slint::LogicalSize::new(size.0, size.1));
@@ -393,16 +397,12 @@ fn main() -> Result<(), slint::PlatformError> {
             let app = app.borrow();
             let Some(hwnd) = app.hwnd else { return };
             let grid = app.grid();
-            platform::begin_drag(hwnd, kind, grid.min_window(), grid.window_of_card(app.max_card()));
+            platform::begin_drag(hwnd, kind, grid.min_window(), grid.window_of_card(max_card(Some(hwnd))));
         }
     });
     platform::on_drag_finished({
-        let (app, ui_weak) = (app.clone(), ui.as_weak());
-        move || {
-            if let Some(ui) = ui_weak.upgrade() {
-                app.borrow_mut().save_window_placement(&ui);
-            }
-        }
+        let app = app.clone();
+        move |resized| app.borrow_mut().save_window_placement(resized)
     });
     chrome.on_close(|| {
         let _ = slint::quit_event_loop();
