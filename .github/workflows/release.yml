@@ -24,7 +24,7 @@ jobs:
       version: ${{ steps.ver.outputs.version }}
       state: ${{ steps.state.outputs.state }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - id: ver
         name: Read version from Cargo.toml
@@ -56,7 +56,7 @@ jobs:
       TAG: v${{ needs.check.outputs.version }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - uses: dtolnay/rust-toolchain@stable
 
