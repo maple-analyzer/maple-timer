@@ -1,6 +1,6 @@
 //! 사운드 전용 스레드 하나에서 모든 소리를 낸다 (ref/maple-alarm의 방식).
 //! 스레드가 하나뿐이라 알림음은 타이머가 몇 개 끝났든 항상 한 줄기만 울린다.
-//! 알림음은 기준 시각(깜빡임이 시작된 시각)에서 ALARM_PERIOD마다 울려서, 깜빡임과 박자가 맞는다.
+//! 알림음은 기준 시각(깜빡임이 시작된 시각)에서 `BEAT`마다 울린다. 깜빡임도 같은 `BEAT`로 바뀌어서 박자가 맞는다.
 //! 버튼 효과음이 끼어들어도 박자는 그대로이고, 효과음과 겹친 삑만 건너뛴다.
 
 use std::f32::consts::TAU;
@@ -24,8 +24,13 @@ enum Cmd {
     Effect(Effect),
 }
 
-/// 알림음 박자: 기준 시각부터 이 간격마다 삑 (100ms 울림 + 400ms 쉼). 깜빡임이 바뀌는 간격과 같다.
-const ALARM_PERIOD: Duration = Duration::from_millis(500);
+/// 깜빡임과 알림음이 함께 쓰는 박자: 기준 시각부터 이 간격마다 깜빡임이 바뀌고 삑이 울린다 (100ms 울림 + 400ms 쉼).
+pub const BEAT: Duration = Duration::from_millis(500);
+
+/// 기준 시각 `since`부터 `now`까지 지난 박자 수 = 지금 걸쳐 있는 박자의 번호 (0부터).
+pub fn beats_since(since: Instant, now: Instant) -> u32 {
+    u32::try_from(now.saturating_duration_since(since).as_nanos() / BEAT.as_nanos()).unwrap_or(u32::MAX)
+}
 
 pub struct Sound {
     tx: Sender<Cmd>,
@@ -47,7 +52,7 @@ impl Sound {
     }
 
     /// 알림음 켜기(`Some(기준 시각)`)/끄기(`None`). 바뀔 때만 스레드에 알린다.
-    /// 기준 시각에 첫 삑, 그 뒤 ALARM_PERIOD마다 삑. 새 타이머가 끝나 기준이 바뀌면 그 순간부터 다시 센다.
+    /// 기준 시각에 첫 삑, 그 뒤 BEAT마다 삑. 새 타이머가 끝나 기준이 바뀌면 그 순간부터 다시 센다.
     pub fn set_alarm(&mut self, since: Option<Instant>) {
         if self.alarm != since {
             self.alarm = since;
@@ -91,28 +96,20 @@ fn run(rx: Receiver<Cmd>, volume: u8) {
         // 쌓인 명령은 한꺼번에 처리하고, 효과음은 마지막 하나만 낸다 (연타해도 밀리지 않게).
         absorb(first.into_iter().chain(rx.try_iter()), &mut alarm, &mut beeped, &mut effect);
 
-        match effect.take() {
-            Some(Effect::Rise) => {
-                play(&tones.low);
-                play(&tones.high);
-                // 효과음이 나는 동안 지나간 삑은 건너뛴다 (밀려서 울리면 박자가 어긋난다)
-                skip_passed(alarm, &mut beeped);
-                continue;
-            }
-            Some(Effect::Fall) => {
-                play(&tones.high);
-                play(&tones.low);
-                skip_passed(alarm, &mut beeped);
-                continue;
-            }
-            None => {}
+        if let Some(e) = effect.take() {
+            let (first, second) = match e {
+                Effect::Rise => (&tones.low, &tones.high),
+                Effect::Fall => (&tones.high, &tones.low),
+            };
+            play(first);
+            play(second);
+            // 효과음이 나는 동안 지나간 삑은 울리지 않고 건너뛴다 (밀려서 울리면 박자가 어긋난다)
+            take_due(alarm, &mut beeped);
+            continue;
         }
 
-        // 삑 시각이 됐는지 다시 계산한다 (명령이 와서 깼을 수도, 기준 시각이 바뀌었을 수도 있다).
-        let Some(since) = alarm else { continue };
-        let (n, at) = next_beat(since, beeped, Instant::now());
-        if at <= Instant::now() {
-            beeped = Some(n);
+        // 삑 시각이 됐는지 다시 본다 (명령이 와서 깼을 수도, 기준 시각이 바뀌었을 수도 있다).
+        if take_due(alarm, &mut beeped) {
             play(&tones.alarm);
         }
     }
@@ -120,25 +117,25 @@ fn run(rx: Receiver<Cmd>, volume: u8) {
 
 /// 기준 시각 `since`에서 아직 안 울린 다음 삑: (번호, 시각). 이미 지나간 삑은 건너뛴다.
 fn next_beat(since: Instant, beeped: Option<u32>, now: Instant) -> (u32, Instant) {
-    let period = ALARM_PERIOD.as_nanos();
-    let elapsed = now.saturating_duration_since(since).as_nanos();
     // 지금 시각에 걸친 삑(정확히 지금이거나 막 지난 것)부터 본다: 늦게 깨어나도 그 삑은 울린다.
-    let due = u32::try_from(elapsed / period).unwrap_or(u32::MAX);
+    let due = beats_since(since, now);
     let n = match beeped {
         Some(last) if last >= due => last + 1,
         _ => due,
     };
-    (n, since + ALARM_PERIOD * n)
+    (n, since + BEAT * n)
 }
 
-/// 지금까지 시각이 된 삑은 울린 것으로 친다.
-fn skip_passed(alarm: Option<Instant>, beeped: &mut Option<u32>) {
-    if let Some(since) = alarm {
-        let (n, at) = next_beat(since, *beeped, Instant::now());
-        if at <= Instant::now() {
-            *beeped = Some(n);
-        }
+/// 시각이 된 삑이 있으면 울린 것으로 기록하고 true. (울릴지 건너뛸지는 부르는 쪽이 정한다)
+fn take_due(alarm: Option<Instant>, beeped: &mut Option<u32>) -> bool {
+    let Some(since) = alarm else { return false };
+    let now = Instant::now();
+    let (n, at) = next_beat(since, *beeped, now);
+    if at > now {
+        return false;
     }
+    *beeped = Some(n);
+    true
 }
 
 fn absorb(
@@ -149,11 +146,10 @@ fn absorb(
 ) {
     for cmd in cmds {
         match cmd {
+            // 보내는 쪽(`Sound::set_alarm`)이 바뀔 때만 보내므로, 받으면 늘 새 기준 시각이다
             Cmd::Alarm(since) => {
-                if *alarm != since {
-                    *alarm = since;
-                    *beeped = None;
-                }
+                *alarm = since;
+                *beeped = None;
             }
             Cmd::Effect(e) => *effect = Some(e),
         }

@@ -89,8 +89,6 @@ impl Cards {
         let mut any = false;
         for i in 0..TIMER_COUNT {
             let Some(t) = self.get_mut(i) else { continue };
-            // 끝날 시각이 지난 카드는 멈출 수 없으니(`Countdown::apply`) 먼저 끝남으로 정리한다
-            t.tick(now);
             t.apply(Action::Stop, now);
             any |= t.apply(Action::Reset, now);
         }

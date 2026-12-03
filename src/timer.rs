@@ -91,7 +91,10 @@ impl Countdown {
     }
 
     /// 버튼 동작. 현재 상태에서 허용되지 않는 동작이면 아무것도 하지 않고 false.
+    /// 끝날 시각이 지났으면 먼저 끝남으로 정리한 뒤 판단한다: 끝난 카드를 '도는 중'으로 보고 멈추지 않게
+    /// (남은 0초로 멈춘, 재개도 못 하는 상태가 생기지 않는다).
     pub fn apply(&mut self, action: Action, now: Instant) -> bool {
+        self.tick(now);
         match (self.phase, action) {
             (Phase::Idle, Action::Start) | (Phase::Finished, Action::Repeat) if self.preset > 0 => {
                 self.run_for(secs(self.preset), now);
@@ -99,9 +102,7 @@ impl Countdown {
             (Phase::Paused, Action::Resume) if !self.remaining.is_zero() => {
                 self.run_for(self.remaining, now);
             }
-            // 끝날 시각이 이미 지났으면 멈추지 않는다: 남은 시간 0으로 멈춘 상태(재개도 못 하는)가 생기지 않게.
-            // 그런 카드는 `tick`으로 끝남이 되어야 한다.
-            (Phase::Running, Action::Stop) if !self.remaining(now).is_zero() => {
+            (Phase::Running, Action::Stop) => {
                 self.remaining = self.remaining(now);
                 self.deadline = None;
                 self.phase = Phase::Paused;
@@ -201,11 +202,9 @@ mod tests {
         let now = t0();
         let mut c = Countdown::new(10);
         c.apply(Action::Start, now);
-        // 끝날 시각이 지났지만 아직 tick 전: 멈추면 남은 0초로 멈춘 상태가 되므로 거절
+        // 끝날 시각이 지났지만 아직 tick 전: 멈추지 않고 끝남이 된다 (남은 0초로 멈춘 상태가 생기지 않게)
         let late = now + Duration::from_secs(10);
         assert!(!c.apply(Action::Stop, late));
-        assert_eq!(c.phase(), Phase::Running);
-        assert!(c.tick(late));
         assert_eq!(c.phase(), Phase::Finished);
         // 끝나기 직전에는 평소대로 멈추고, 올림으로 1초가 보이며 재개할 수 있다
         let mut d = Countdown::new(10);
