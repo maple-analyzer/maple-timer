@@ -71,6 +71,16 @@ impl Countdown {
         whole.min(u64::from(MAX_SECONDS)) as u32
     }
 
+    /// 진행 중일 때, 화면의 초(올림)가 다음에 바뀔 때까지 남은 시간. 마지막 1초에서는 끝나는 순간까지.
+    /// 진행 중이 아니면 저절로 바뀔 일이 없으므로 None.
+    pub fn until_next_change(&self, now: Instant) -> Option<Duration> {
+        if self.phase != Phase::Running {
+            return None;
+        }
+        let shown = self.display_secs(now);
+        Some(self.remaining(now).saturating_sub(secs(shown.saturating_sub(1))))
+    }
+
     /// 시작/재개/반복 버튼을 누를 수 있는지 (0초짜리 타이머는 돌릴 수 없다).
     pub fn can_run(&self, now: Instant) -> bool {
         match self.phase {
@@ -182,6 +192,23 @@ mod tests {
         let c = Countdown::new(1800);
         assert_eq!(c.phase(), Phase::Idle);
         assert_eq!(c.display_secs(now), 1800);
+    }
+
+    #[test]
+    fn next_change_is_the_next_whole_second_or_the_end() {
+        let now = t0();
+        let ms = Duration::from_millis;
+        let mut c = Countdown::new(3);
+        assert_eq!(c.until_next_change(now), None, "idle");
+        c.apply(Action::Start, now);
+        // 3.0초 남음(표시 3) → 2.0초 남을 때 표시 2
+        assert_eq!(c.until_next_change(now), Some(ms(1000)));
+        // 1.7초 남음(표시 2) → 0.7초 뒤 표시 1
+        assert_eq!(c.until_next_change(now + ms(1300)), Some(ms(700)));
+        // 0.4초 남음(표시 1) → 끝나는 순간까지
+        assert_eq!(c.until_next_change(now + ms(2600)), Some(ms(400)));
+        c.apply(Action::Stop, now + ms(2600));
+        assert_eq!(c.until_next_change(now + ms(2600)), None, "paused");
     }
 
     #[test]

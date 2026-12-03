@@ -11,7 +11,7 @@ mod tray;
 slint::include_modules!();
 
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use slint::winit_030::winit;
@@ -23,9 +23,12 @@ use config::{ConfigStore, Slot, TIMER_COUNT};
 use layout::{Anchor, CardSize, Grid};
 use sound::{Effect, Sound};
 
-const TICK: Duration = Duration::from_millis(100);
-/// 완료 카드 깜빡임 주기 = TICK × 5 = 0.5초
-const BLINK_TICKS: u32 = 5;
+/// 완료 카드가 켜졌다 꺼졌다 하는 간격
+const BLINK_HALF: Duration = Duration::from_millis(500);
+/// 깨어날 시각에 더하는 여유. 경계 바로 앞에서 깨어나 바뀐 게 없는 채로 다시 잠드는 일을 막는다.
+const WAKE_MARGIN: Duration = Duration::from_millis(1);
+/// 시작할 때 winit 창이 아직 없으면 이 간격으로 다시 찾는다 (시작할 때만)
+const ATTACH_RETRY: Duration = Duration::from_millis(10);
 /// 휠 조정 후 이 시간 동안 추가 조정이 없으면 config.toml 저장
 const SAVE_DELAY: Duration = Duration::from_millis(800);
 
@@ -53,30 +56,45 @@ struct App {
     /// 트레이 메뉴 "숨기기"로 창을 숨겨 둔 상태 (끄면 잊는다. 다음에 켜면 늘 보인다)
     hidden: bool,
     save_pending: bool,
-    blink_on: bool,
-    blink_ticks: u32,
+    /// 끝난 카드가 깜빡이기 시작한 시각 (끝난 카드가 없으면 None). 깜빡임은 이 시각부터 BLINK_HALF마다 바뀐다.
+    blink_since: Option<Instant>,
+    /// 다음에 화면이 바뀔 순간에 한 번 깨우는 타이머 (`schedule_wake`)
+    wake: Timer,
+    me: Weak<RefCell<App>>,
+    ui: slint::Weak<AppWindow>,
 }
 
 impl App {
-    fn new(store: ConfigStore) -> Self {
+    fn new(store: ConfigStore, ui: slint::Weak<AppWindow>) -> Rc<RefCell<Self>> {
         let presets = std::array::from_fn(|i| store.config.timers[i].seconds);
         let cards = Cards::new(presets, store.config.enabled());
         let sound = Sound::spawn(store.config.volume);
-        let mut app = Self {
-            cards,
-            store,
-            sound,
-            views: Rc::new(VecModel::default()),
-            hwnd: None,
-            tray: None,
-            menu_shown: None,
-            hidden: false,
-            save_pending: false,
-            blink_on: false,
-            blink_ticks: 0,
-        };
-        app.views = Rc::new(VecModel::from(app.views_now(Instant::now())));
-        app
+        Rc::new_cyclic(|me| {
+            let mut app = Self {
+                cards,
+                store,
+                sound,
+                views: Rc::new(VecModel::default()),
+                hwnd: None,
+                tray: None,
+                menu_shown: None,
+                hidden: false,
+                save_pending: false,
+                blink_since: None,
+                wake: Timer::default(),
+                me: me.clone(),
+                ui,
+            };
+            app.views = Rc::new(VecModel::from(app.views_now(Instant::now())));
+            RefCell::new(app)
+        })
+    }
+
+    /// winit 창이 생긴 뒤 한 번: 포커스 안 뺏는 창으로 만들고 자리를 잡는다.
+    fn attach(&mut self, hwnd: HWND) {
+        platform::make_overlay(hwnd);
+        self.hwnd = Some(hwnd);
+        self.fit_window();
     }
 
     fn grid(&self) -> Grid {
@@ -141,20 +159,40 @@ impl App {
         let finished = |i: &usize| timers[*i].phase() == timer::Phase::Finished;
         let any_finished = (0..TIMER_COUNT).any(|i| finished(&i));
         let any_audible = (0..TIMER_COUNT).filter(finished).any(|i| self.store.config.timers[i].sound());
-        self.sound.set_alarm(any_audible);
 
-        if any_finished {
-            self.blink_ticks += 1;
-            if self.blink_ticks >= BLINK_TICKS {
-                self.blink_ticks = 0;
-                self.blink_on = !self.blink_on;
-            }
+        // 깜빡임은 시각으로 정한다: 시작한 뒤 BLINK_HALF가 몇 번 지났는지가 짝수면 켜짐.
+        let blink_on = if any_finished {
+            let since = *self.blink_since.get_or_insert(now);
+            (now.saturating_duration_since(since).as_nanos() / BLINK_HALF.as_nanos()).is_multiple_of(2)
         } else {
-            self.blink_ticks = 0;
-            self.blink_on = false;
-        }
-        ui.set_blink(self.blink_on);
+            self.blink_since = None;
+            false
+        };
+        ui.set_blink(blink_on);
+        // 알림음도 깜빡임과 같은 시각을 기준으로 울려서 박자가 맞는다 (버튼 효과음이 끼어들어도 그대로).
+        self.sound.set_alarm(if any_audible { self.blink_since } else { None });
         self.update_tray(false);
+        self.schedule_wake(now);
+    }
+
+    /// 다음에 저절로 화면이 바뀔 순간에만 깨어난다: 도는 카드의 숫자가 바뀔 때(끝나는 순간 포함)와 깜빡임이 바뀔 때.
+    /// 그런 게 없으면(전부 처음·멈춤 상태, 숨김) 깨어나지 않는다. 버튼·휠·메뉴는 각자 `sync`를 불러 다시 정한다.
+    fn schedule_wake(&mut self, now: Instant) {
+        let blink = self.blink_since.map(|since| {
+            let halves = now.saturating_duration_since(since).as_nanos() / BLINK_HALF.as_nanos() + 1;
+            (since + BLINK_HALF * halves as u32).saturating_duration_since(now)
+        });
+        let next = self.cards.timers().iter().filter_map(|t| t.until_next_change(now)).chain(blink).min();
+        let Some(delay) = next else {
+            self.wake.stop();
+            return;
+        };
+        let (me, ui) = (self.me.clone(), self.ui.clone());
+        self.wake.start(TimerMode::SingleShot, delay + WAKE_MARGIN, move || {
+            if let (Some(app), Some(ui)) = (me.upgrade(), ui.upgrade()) {
+                app.borrow_mut().tick(&ui);
+            }
+        });
     }
 
     /// 트레이 메뉴의 체크·회색 표시를 맞춘다. `force`면 바뀌지 않은 항목도 다시 쓴다
@@ -182,25 +220,16 @@ impl App {
         self.menu_shown = Some(state);
     }
 
-    /// 끝나는 순간 바로 눈에 띄게 (다음 깜빡임 주기를 기다리지 않음)
-    fn flash_now(&mut self) {
-        self.blink_on = true;
-        self.blink_ticks = 0;
+    /// 끝나는 순간 바로 눈에 띄게: 깜빡임을 '켜짐'부터 다시 시작한다.
+    fn flash_now(&mut self, now: Instant) {
+        self.blink_since = Some(now);
     }
 
+    /// `schedule_wake`가 정한 순간에 불린다.
     fn tick(&mut self, ui: &AppWindow) {
-        if self.hwnd.is_none() {
-            // winit 창은 이벤트 루프가 돈 뒤에 생기므로 처음 몇 틱 안에 잡는다.
-            if let Some(hwnd) = platform::hwnd_of(ui.window()) {
-                platform::make_overlay(hwnd);
-                self.hwnd = Some(hwnd);
-                self.fit_window();
-            }
-        }
-
         let now = Instant::now();
         if self.cards.tick(now) {
-            self.flash_now();
+            self.flash_now(now);
         }
         self.sync(ui, now);
     }
@@ -216,7 +245,7 @@ impl App {
             timer::Action::Stop | timer::Action::Reset => Effect::Fall,
         });
         if pressed.vip_alerted {
-            self.flash_now();
+            self.flash_now(now);
         }
         self.sync(ui, now);
     }
@@ -371,6 +400,15 @@ fn capped_card(saved: Option<CardSize>, hwnd: Option<HWND>) -> CardSize {
     saved.unwrap_or_else(CardSize::min).limited(max_card(hwnd))
 }
 
+/// winit 창은 이벤트 루프가 돈 뒤에 생기므로, 잡힐 때까지 짧게 다시 찾는다 (시작할 때 몇 번뿐).
+fn attach_window(app: Rc<RefCell<App>>, ui: slint::Weak<AppWindow>) {
+    let Some(window) = ui.upgrade() else { return };
+    match platform::hwnd_of(window.window()) {
+        Some(hwnd) => app.borrow_mut().attach(hwnd),
+        None => Timer::single_shot(ATTACH_RETRY, move || attach_window(app, ui)),
+    }
+}
+
 fn select_backend(size: (f32, f32), anchor: Option<Anchor>) -> Result<(), slint::PlatformError> {
     let (x, y) = platform::initial_position(size, anchor);
     slint::BackendSelector::new()
@@ -405,7 +443,7 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.set_vip_auto(store.config.vip_auto);
     let names: Vec<String> = store.config.timers.iter().map(|t| t.name.clone()).collect();
 
-    let app = Rc::new(RefCell::new(App::new(store)));
+    let app = App::new(store, ui.as_weak());
     app.borrow().apply_layout(&ui);
     ui.set_timers(ModelRc::from(app.borrow().views.clone()));
 
@@ -488,17 +526,10 @@ fn main() -> Result<(), slint::PlatformError> {
         let _ = slint::quit_event_loop();
     });
 
-    let tick_timer = Timer::default();
-    let start_ticking = {
+    Timer::single_shot(Duration::ZERO, {
         let (app, ui_weak) = (app.clone(), ui.as_weak());
-        move || {
-            if let Some(ui) = ui_weak.upgrade() {
-                app.borrow_mut().tick(&ui);
-            }
-        }
-    };
-    tick_timer.start(TimerMode::Repeated, TICK, start_ticking.clone());
-    Timer::single_shot(Duration::ZERO, start_ticking);
+        move || attach_window(app, ui_weak)
+    });
 
     // 트레이 메뉴는 다른 스레드에서 올 수 있으므로, 여기 넘기는 함수는 창 핸들(ui_weak)만 들고 UI 스레드에서 실행된다.
     let tray = tray::install(
