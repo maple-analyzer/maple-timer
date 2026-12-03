@@ -70,11 +70,12 @@ impl TimerConfig {
 
 impl Default for Config {
     fn default() -> Self {
-        let timer = |name: &str, seconds, sound, enabled| TimerConfig {
+        // 처음에는 6칸 모두 켜져 있다 (안 쓰는 칸은 트레이 메뉴에서 끈다)
+        let timer = |name: &str, seconds, sound| TimerConfig {
             name: name.to_owned(),
             seconds,
             sound: Some(sound),
-            enabled: Some(enabled),
+            enabled: Some(true),
         };
         Self {
             volume: 60,
@@ -82,13 +83,13 @@ impl Default for Config {
             card: None,
             anchor: None,
             timers: vec![
-                timer("경험치 쿠폰", 30 * 60, true, true),
-                timer("유부행", 20 * 60, true, false),
+                timer("경험치 쿠폰", 30 * 60, true),
+                timer("유부행", 20 * 60, true),
                 // 룬은 15분 정각에 못 풀 때가 많아서 소리 없이 깜빡임만
-                timer("룬 해제", 15 * 60, false, true),
-                timer("야누스 재설치", 10 * 60, true, true),
-                timer("파운틴 재설치", 55, true, false),
-                timer("VIP 부스터", 60 + 50, true, true),
+                timer("룬 해제", 15 * 60, false),
+                timer("야누스 재설치", 10 * 60, true),
+                timer("파운틴 재설치", 55, true),
+                timer("VIP 부스터", 60 + 50, true),
             ],
         }
     }
@@ -200,7 +201,7 @@ mod tests {
         assert_eq!(secs, vec![1800, 1200, 900, 600, 55, 110]);
         let sounds: Vec<bool> = c.timers.iter().map(TimerConfig::sound).collect();
         assert_eq!(sounds, vec![true, true, false, true, true, true]);
-        assert_eq!(c.enabled(), [true, false, true, true, false, true]);
+        assert_eq!(c.enabled(), [true; TIMER_COUNT]);
         assert!(!c.vip_auto);
         assert_eq!(c.card, None);
         assert_eq!(c.anchor, None);
@@ -264,7 +265,7 @@ mod tests {
         assert!(!path.exists(), "loading must not create the file");
 
         store.config.timers[VIP].seconds = 120;
-        store.config.timers[Slot::Union.index()].enabled = Some(true);
+        store.config.timers[Slot::Union.index()].enabled = Some(false);
         store.config.vip_auto = true;
         store.config.card = CardSize { width: 200.0, height: 130.0 }.sanitized();
         store.config.anchor = Some(Anchor { corner: Corner::BottomLeft, x: -40, y: 900 });
