@@ -1,4 +1,4 @@
-//! 작업표시줄 오른쪽 알림 영역 아이콘. 메뉴에 Bring to Top, 타이머 켜기/끄기 ▸, Exit.
+//! 작업표시줄 오른쪽 알림 영역 아이콘. 메뉴에 맨 위로 꺼내기, 타이머 켜기/끄기 ▸, 종료.
 
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
@@ -24,7 +24,7 @@ impl Tray {
 }
 
 /// 두 함수는 메뉴를 누르면 UI 스레드(이벤트 루프)에서 실행된다.
-/// - `bring_to_top`: "Bring to Top"
+/// - `bring_to_top`: "맨 위로 꺼내기"
 /// - `toggle_card(i)`: "타이머 켜기/끄기"의 i번째 항목. 체크 표시는 앱이 `Tray::set_card`로 맞춘다.
 ///   메뉴를 열어 둔 사이에 상태가 바뀔 수 있으므로, 앱이 누른 순간 다시 확인한다.
 pub fn install(
@@ -35,13 +35,13 @@ pub fn install(
     let menu = Menu::new();
     // 창은 클릭해도 활성화되지 않고 작업표시줄·Alt+Tab에도 없어서,
     // 다른 창에 가려지면 여기서만 다시 꺼낼 수 있다.
-    let to_top = MenuItem::new("Bring to Top", true, None);
+    let to_top = MenuItem::new("맨 위로 꺼내기", true, None);
     let cards_menu = Submenu::new("타이머 켜기/끄기", true);
     let cards: Vec<CheckMenuItem> = names.iter().map(|name| CheckMenuItem::new(name, true, false, None)).collect();
     for item in &cards {
         cards_menu.append(item).ok()?;
     }
-    let exit = MenuItem::new("Exit", true, None);
+    let exit = MenuItem::new("종료", true, None);
     menu.append(&to_top).ok()?;
     menu.append(&cards_menu).ok()?;
     menu.append(&PredefinedMenuItem::separator()).ok()?;
