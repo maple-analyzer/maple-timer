@@ -67,8 +67,10 @@ pub fn bring_to_top(hwnd: HWND) {
 }
 
 /// 창을 잠시 숨긴다 (트레이 메뉴). 다시 보이게 하는 건 `bring_to_top`.
-/// Slint의 `hide()`를 쓰지 않고 Win32로만 숨긴다. Slint는 보이는 창이 없으면 이벤트 루프를 끝내고,
-/// winit 창이 다시 만들어지면 창 핸들과 서브클래스(포커스 안 뺏기, 끌기)를 잃을 수 있어서다.
+/// Slint의 `hide()`/`show()`를 쓰지 않고 Win32로만 숨긴다.
+/// - Slint는 보이는 창이 없으면 이벤트 루프를 끝낸다.
+/// - 다시 보일 때 winit(0.30)은 두 번째 표시부터 `SW_SHOW`를 써서 창을 활성화한다 → 게임 포커스를 뺏는다.
+///   (Windows에서는 창을 새로 만들지 않으므로 창 핸들·서브클래스는 그대로 남는다. 문제는 활성화뿐)
 /// 이 파일의 다른 SetWindowPos는 SWP_SHOWWINDOW를 쓰지 않으므로, 숨긴 동안 칸을 켜고 꺼도 창이 나타나지 않는다.
 pub fn hide(hwnd: HWND) {
     unsafe {
