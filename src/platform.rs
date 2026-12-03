@@ -16,10 +16,10 @@ use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, GetWindowRect, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HWND_TOPMOST,
-    MA_NOACTIVATE, SPI_GETWORKAREA, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, WM_CAPTURECHANGED, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WM_STYLECHANGING, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW,
+    MA_NOACTIVATE, SPI_GETWORKAREA, STYLESTRUCT, SW_HIDE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW,
+    WM_CAPTURECHANGED, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WM_STYLECHANGING, WS_EX_APPWINDOW,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 use windows_sys::w;
 
@@ -58,11 +58,21 @@ pub fn make_overlay(hwnd: HWND) {
     }
 }
 
-/// 다른 창에 가려졌을 때 다시 맨 위로 (트레이 메뉴). 위치·크기·포커스는 그대로 둔다.
+/// 다른 창에 가려졌거나 숨겨 둔 창을 다시 맨 위에 보이게 (트레이 메뉴). 위치·크기·포커스는 그대로 둔다.
 /// 무엇이 이 창을 밀어내는지 모르므로, 항상-위가 풀렸어도 다시 걸리게 HWND_TOPMOST로 올린다.
 pub fn bring_to_top(hwnd: HWND) {
     unsafe {
-        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+}
+
+/// 창을 잠시 숨긴다 (트레이 메뉴). 다시 보이게 하는 건 `bring_to_top`.
+/// Slint의 `hide()`를 쓰지 않고 Win32로만 숨긴다. Slint는 보이는 창이 없으면 이벤트 루프를 끝내고,
+/// winit 창이 다시 만들어지면 창 핸들과 서브클래스(포커스 안 뺏기, 끌기)를 잃을 수 있어서다.
+/// 이 파일의 다른 SetWindowPos는 SWP_SHOWWINDOW를 쓰지 않으므로, 숨긴 동안 칸을 켜고 꺼도 창이 나타나지 않는다.
+pub fn hide(hwnd: HWND) {
+    unsafe {
+        ShowWindow(hwnd, SW_HIDE);
     }
 }
 

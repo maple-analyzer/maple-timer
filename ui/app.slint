@@ -31,6 +31,9 @@ export component AppWindow inherits Window {
     callback toggle-card(int);
     // 트레이 메뉴 "모두 초기화"
     callback reset-all();
+    // 트레이 메뉴 "맨 위로 꺼내기" / "숨기기"
+    callback bring-to-top();
+    callback hide-window();
 
     title: "메이플 재획용 타이머";
     no-frame: true;

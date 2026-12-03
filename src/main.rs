@@ -29,8 +29,16 @@ const BLINK_TICKS: u32 = 5;
 /// 휠 조정 후 이 시간 동안 추가 조정이 없으면 config.toml 저장
 const SAVE_DELAY: Duration = Duration::from_millis(800);
 
-/// 트레이 메뉴 상태: 카드 항목마다 (체크 = 보임, 지금 누를 수 있음) + "모두 초기화"를 누를 수 있는지
-type MenuState = ([(bool, bool); TIMER_COUNT], bool);
+/// 트레이 메뉴에서 앱 상태에 따라 바뀌는 표시
+#[derive(Clone, Copy, PartialEq)]
+struct MenuState {
+    /// "숨기기"를 누를 수 있는지
+    hide: bool,
+    /// 카드 항목마다 (체크 = 보임, 지금 누를 수 있음)
+    cards: [(bool, bool); TIMER_COUNT],
+    /// "모두 초기화"를 누를 수 있는지
+    reset_all: bool,
+}
 
 struct App {
     cards: Cards,
@@ -42,6 +50,8 @@ struct App {
     tray: Option<tray::Tray>,
     /// 트레이 메뉴에 마지막으로 반영한 상태 (바뀐 항목만 다시 쓴다)
     menu_shown: Option<MenuState>,
+    /// 트레이 메뉴 "숨기기"로 창을 숨겨 둔 상태 (끄면 잊는다. 다음에 켜면 늘 보인다)
+    hidden: bool,
     save_pending: bool,
     blink_on: bool,
     blink_ticks: u32,
@@ -60,6 +70,7 @@ impl App {
             hwnd: None,
             tray: None,
             menu_shown: None,
+            hidden: false,
             save_pending: false,
             blink_on: false,
             blink_ticks: 0,
@@ -151,18 +162,24 @@ impl App {
     fn update_tray(&mut self, force: bool) {
         let Some(tray) = &self.tray else { return };
         let enabled = self.cards.enabled();
-        let cards: [(bool, bool); TIMER_COUNT] = std::array::from_fn(|i| (enabled[i], self.cards.can_toggle(i)));
-        let reset_all = self.cards.can_reset_all();
-        let shown = self.menu_shown;
-        for (i, &(checked, clickable)) in cards.iter().enumerate() {
-            if force || shown.map(|s| s.0[i]) != Some(cards[i]) {
+        let state = MenuState {
+            hide: self.can_hide(),
+            cards: std::array::from_fn(|i| (enabled[i], self.cards.can_toggle(i))),
+            reset_all: self.cards.can_reset_all(),
+        };
+        let shown = if force { None } else { self.menu_shown };
+        if shown.map(|s| s.hide) != Some(state.hide) {
+            tray.set_hide(state.hide);
+        }
+        for (i, &(checked, clickable)) in state.cards.iter().enumerate() {
+            if shown.map(|s| s.cards[i]) != Some(state.cards[i]) {
                 tray.set_card(i, checked, clickable);
             }
         }
-        if force || shown.map(|s| s.1) != Some(reset_all) {
-            tray.set_reset_all(reset_all);
+        if shown.map(|s| s.reset_all) != Some(state.reset_all) {
+            tray.set_reset_all(state.reset_all);
         }
-        self.menu_shown = Some((cards, reset_all));
+        self.menu_shown = Some(state);
     }
 
     /// 끝나는 순간 바로 눈에 띄게 (다음 깜빡임 주기를 기다리지 않음)
@@ -202,6 +219,33 @@ impl App {
             self.flash_now();
         }
         self.sync(ui, now);
+    }
+
+    /// 트레이 메뉴 "맨 위로 꺼내기": 다른 창 뒤에 가려졌거나 숨겨 둔 창을 다시 맨 위에 보이게.
+    fn bring_to_top(&mut self) {
+        let Some(hwnd) = self.hwnd else { return };
+        platform::bring_to_top(hwnd);
+        self.hidden = false;
+        self.update_tray(false);
+    }
+
+    /// 숨기기는 모든 카드가 처음 상태일 때만 된다 (칸 끄기와 같은 규칙).
+    /// 숨긴 창에서는 아무것도 시작할 수 없으니, 숨긴 동안 도는 타이머·알림·다시 그릴 것이 없다.
+    /// 멈추기만 하고 숨기면 안 되는 이유: 게임 속 버프는 계속 흘러가서, 다시 보일 때 시간이 어긋난다.
+    fn can_hide(&self) -> bool {
+        !self.hidden && !self.cards.can_reset_all()
+    }
+
+    /// 트레이 메뉴 "숨기기". 메뉴를 열어 둔 사이에 타이머를 시작했을 수 있으니 여기서 다시 확인한다.
+    fn hide(&mut self) {
+        let Some(hwnd) = self.hwnd else { return };
+        if !self.can_hide() {
+            self.update_tray(true);
+            return;
+        }
+        platform::hide(hwnd);
+        self.hidden = true;
+        self.update_tray(false);
     }
 
     /// 트레이 메뉴 "모두 초기화": 켜진 카드를 전부 멈추고 처음 상태로.
@@ -414,6 +458,16 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
 
+    ui.on_bring_to_top({
+        let app = app.clone();
+        move || app.borrow_mut().bring_to_top()
+    });
+
+    ui.on_hide_window({
+        let app = app.clone();
+        move || app.borrow_mut().hide()
+    });
+
     let chrome = ui.global::<Chrome>();
     // 드래그 시작만 Slint에서 받고, 이후 추적·종료는 Win32 서브클래스가 처리한다
     // (커서가 창 밖으로 나가도 끊기지 않게).
@@ -452,9 +506,16 @@ fn main() -> Result<(), slint::PlatformError> {
         {
             let ui_weak = ui.as_weak();
             move || {
-                let Some(ui) = ui_weak.upgrade() else { return };
-                if let Some(hwnd) = platform::hwnd_of(ui.window()) {
-                    platform::bring_to_top(hwnd);
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.invoke_bring_to_top();
+                }
+            }
+        },
+        {
+            let ui_weak = ui.as_weak();
+            move || {
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.invoke_hide_window();
                 }
             }
         },
