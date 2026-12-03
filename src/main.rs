@@ -225,17 +225,25 @@ impl App {
         self.blink_since = Some(now);
     }
 
-    /// `schedule_wake`가 정한 순간에 불린다.
-    fn tick(&mut self, ui: &AppWindow) {
+    /// 지금 시각. 돌려주기 전에, 끝날 시각이 지난 카드를 먼저 끝남으로 정리한다.
+    /// 처리(깨어나기·버튼·휠·메뉴)는 시각을 여기서만 얻는다. 끝나는 시각과 깨어나는 순간 사이의 짧은 틈에
+    /// 들어온 클릭도 이미 끝난 카드를 '도는 중'으로 보지 않게 (결과가 앱이 언제 깨어났는지가 아니라 시각으로만 정해진다).
+    fn now(&mut self) -> Instant {
         let now = Instant::now();
         if self.cards.tick(now) {
             self.flash_now(now);
         }
+        now
+    }
+
+    /// `schedule_wake`가 정한 순간에 불린다.
+    fn tick(&mut self, ui: &AppWindow) {
+        let now = self.now();
         self.sync(ui, now);
     }
 
     fn on_action(&mut self, ui: &AppWindow, index: usize, action: timer::Action) {
-        let now = Instant::now();
+        let now = self.now();
         let Some(pressed) = self.cards.press(index, action, self.store.config.vip_auto, now) else {
             return;
         };
@@ -280,7 +288,7 @@ impl App {
     /// 트레이 메뉴 "모두 초기화": 켜진 카드를 전부 멈추고 처음 상태로.
     /// 메뉴를 열어 둔 사이에 이미 전부 처음 상태가 됐으면 아무것도 안 하고 회색 표시만 맞춘다.
     fn reset_all(&mut self, ui: &AppWindow) {
-        let now = Instant::now();
+        let now = self.now();
         if !self.cards.reset_all(now) {
             self.update_tray(true);
             return;
@@ -291,7 +299,7 @@ impl App {
 
     /// 설정값이 바뀌어 저장이 필요하면 true
     fn on_adjust(&mut self, ui: &AppWindow, index: usize, delta: i32) -> bool {
-        let now = Instant::now();
+        let now = self.now();
         let Some(changed) = self.cards.adjust(index, delta, now) else {
             return false;
         };
@@ -317,6 +325,7 @@ impl App {
     /// 트레이 메뉴 "타이머 켜기/끄기". 메뉴를 열어 둔 사이에 상태가 바뀌었을 수 있으니 여기서 다시 확인한다.
     /// 카드 크기와 고정 꼭짓점은 그대로 두고 창만 늘이거나 줄인다 (그래서 다시 누르면 정확히 원래대로).
     fn toggle_card(&mut self, ui: &AppWindow, index: usize) {
+        let now = self.now();
         if !self.cards.toggle(index) {
             self.update_tray(true);
             return;
@@ -324,7 +333,7 @@ impl App {
         self.store.config.timers[index].enabled = Some(self.cards.enabled()[index]);
         self.apply_layout(ui);
         self.fit_window();
-        self.sync(ui, Instant::now());
+        self.sync(ui, now);
         self.save_now();
     }
 

@@ -89,6 +89,8 @@ impl Cards {
         let mut any = false;
         for i in 0..TIMER_COUNT {
             let Some(t) = self.get_mut(i) else { continue };
+            // 끝날 시각이 지난 카드는 멈출 수 없으니(`Countdown::apply`) 먼저 끝남으로 정리한다
+            t.tick(now);
             t.apply(Action::Stop, now);
             any |= t.apply(Action::Reset, now);
         }
@@ -159,6 +161,15 @@ mod tests {
         assert!(c.timers().iter().all(|t| t.phase() == Phase::Idle));
         assert_eq!(c.timer(RUNE).display_secs(now), 900);
         assert!(!c.reset_all(now));
+    }
+
+    #[test]
+    fn reset_all_also_resets_a_card_that_ended_before_the_tick() {
+        let now = Instant::now();
+        let mut c = cards([true; TIMER_COUNT]);
+        c.press(VIP, Action::Start, false, now).unwrap();
+        assert!(c.reset_all(now + std::time::Duration::from_secs(200)));
+        assert_eq!(c.timer(VIP).phase(), Phase::Idle);
     }
 
     #[test]
