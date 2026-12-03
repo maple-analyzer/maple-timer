@@ -35,7 +35,8 @@ slint-build = "1.19.1"
 winresource = "0.1.34"
 
 [profile.release]
-opt-level = "s"
+# 크기 우선 (z: s보다 약 0.5MB 작음. 1초에 몇 번 숫자만 바꾸는 앱이라 속도 차이는 없음)
+opt-level = "z"
 lto = true
 strip = true
 codegen-units = 1
