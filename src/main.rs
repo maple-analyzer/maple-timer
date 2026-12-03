@@ -15,7 +15,7 @@ use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use slint::winit_030::winit;
-use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use windows_sys::Win32::Foundation::HWND;
 
 use cards::Cards;
@@ -43,12 +43,28 @@ struct MenuState {
     reset_all: bool,
 }
 
+/// 카드 한 장의 화면 값(`TimerView`)을 정하는 것 중 바뀔 수 있는 것들. 이름은 켜 있는 동안 바뀌지 않는다.
+/// 이 값이 지난번과 같으면 그 카드의 화면 값을 다시 만들지 않는다.
+/// `TimerView`에 바뀔 수 있는 항목을 더하면 여기에도 꼭 더할 것 (빠뜨리면 그 항목이 화면에 반영되지 않는다).
+#[derive(Clone, Copy, PartialEq)]
+struct ViewKey {
+    col: usize,
+    row: usize,
+    secs: u32,
+    phase: timer::Phase,
+    can_run: bool,
+}
+
 struct App {
     cards: Cards,
     store: ConfigStore,
     sound: Sound,
     /// 화면에 보이는(켜진) 카드만, 칸 순서대로
     views: Rc<VecModel<TimerView>>,
+    /// `views`에 마지막으로 반영한 값, 칸 번호 순서 (꺼진 칸은 None)
+    shown: [Option<ViewKey>; TIMER_COUNT],
+    /// 카드 이름. 켜 있는 동안 바뀌지 않으니 한 번만 만들어 두고 같이 쓴다 (복사는 참조 수만 늘린다).
+    names: [SharedString; TIMER_COUNT],
     hwnd: Option<HWND>,
     tray: Option<tray::Tray>,
     /// 트레이 메뉴에 마지막으로 반영한 상태 (바뀐 항목만 다시 쓴다)
@@ -69,12 +85,15 @@ impl App {
         let presets = std::array::from_fn(|i| store.config.timers[i].seconds);
         let cards = Cards::new(presets, store.config.enabled());
         let sound = Sound::spawn(store.config.volume);
+        let names = std::array::from_fn(|i| store.config.timers[i].name.as_str().into());
         Rc::new_cyclic(|me| {
             let mut app = Self {
                 cards,
                 store,
                 sound,
                 views: Rc::new(VecModel::default()),
+                shown: [None; TIMER_COUNT],
+                names,
                 hwnd: None,
                 tray: None,
                 menu_shown: None,
@@ -85,7 +104,7 @@ impl App {
                 me: me.clone(),
                 ui,
             };
-            app.views = Rc::new(VecModel::from(app.views_now(Instant::now())));
+            app.update_views(Instant::now());
             RefCell::new(app)
         })
     }
@@ -120,38 +139,57 @@ impl App {
         on[Slot::Rune.index()] && on[Slot::Vip.index()]
     }
 
-    fn views_now(&self, now: Instant) -> Vec<TimerView> {
+    /// 칸마다 지금 보여야 할 값 (꺼진 칸은 None)
+    fn view_keys(&self, now: Instant) -> [Option<ViewKey>; TIMER_COUNT] {
         let (_, cells) = layout::arrange(self.cards.enabled());
-        cells.iter().enumerate().filter_map(|(i, cell)| cell.map(|(col, row)| self.view(i, col, row, now))).collect()
+        std::array::from_fn(|i| {
+            let t = self.cards.timer(i);
+            cells[i].map(|(col, row)| ViewKey {
+                col,
+                row,
+                secs: t.display_secs(now),
+                phase: t.phase(),
+                can_run: t.can_run(now),
+            })
+        })
     }
 
-    fn view(&self, i: usize, col: usize, row: usize, now: Instant) -> TimerView {
-        let t = self.cards.timer(i);
-        let (m, s) = timer::split_mm_ss(t.display_secs(now));
+    fn view(&self, i: usize, key: ViewKey) -> TimerView {
+        let (m, s) = timer::split_mm_ss(key.secs);
         TimerView {
-            name: self.store.config.timers[i].name.as_str().into(),
-            minutes: format!("{m:02}").into(),
-            seconds: format!("{s:02}").into(),
-            phase: ui_phase(t.phase()),
-            can_run: t.can_run(now),
+            name: self.names[i].clone(),
+            minutes: slint::format!("{m:02}"),
+            seconds: slint::format!("{s:02}"),
+            phase: ui_phase(key.phase),
+            can_run: key.can_run,
             slot: i as i32,
-            col: col as i32,
-            row: row as i32,
+            col: key.col as i32,
+            row: key.row as i32,
         }
+    }
+
+    /// 카드 화면 값을 지금 상태에 맞춘다. 지난번과 달라진 카드만 새로 만들어 넘기고, 그 카드만 다시 그려진다.
+    /// 켜진 칸이 바뀌었으면(칸 켜기/끄기, 처음) 전부 새로 만든다.
+    fn update_views(&mut self, now: Instant) {
+        let keys = self.view_keys(now);
+        let visible = |keys: &[Option<ViewKey>; TIMER_COUNT]| keys.map(|k| k.is_some());
+        // 보이는 칸만, 화면 순서대로: (칸 번호, 값). j번째가 views의 j번째 줄이다.
+        let rows = keys.iter().enumerate().filter_map(|(i, k)| k.map(|k| (i, k)));
+        if visible(&keys) != visible(&self.shown) {
+            self.views.set_vec(rows.map(|(i, k)| self.view(i, k)).collect::<Vec<_>>());
+        } else {
+            for (j, (i, k)) in rows.enumerate() {
+                if self.shown[i] != Some(k) {
+                    self.views.set_row_data(j, self.view(i, k));
+                }
+            }
+        }
+        self.shown = keys;
     }
 
     /// 상태를 화면·소리·트레이 메뉴에 반영. 바뀐 카드만 다시 그린다.
     fn sync(&mut self, ui: &AppWindow, now: Instant) {
-        let views = self.views_now(now);
-        if self.views.row_count() != views.len() {
-            self.views.set_vec(views);
-        } else {
-            for (j, view) in views.into_iter().enumerate() {
-                if self.views.row_data(j).as_ref() != Some(&view) {
-                    self.views.set_row_data(j, view);
-                }
-            }
-        }
+        self.update_views(now);
 
         // 알림은 두 가지로 나뉜다: 깜빡임(끝난 칸 전부) + 소리(소리 켜진 칸만, 몇 개든 한 줄기).
         // 꺼진 카드는 항상 처음 상태라서 여기에 걸리지 않는다.
