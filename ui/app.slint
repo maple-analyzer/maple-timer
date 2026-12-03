@@ -29,6 +29,8 @@ export component AppWindow inherits Window {
     callback toggle-vip-auto();
     // 트레이 메뉴 "타이머 켜기/끄기" (Rust가 트레이에서 받아 부른다)
     callback toggle-card(int);
+    // 트레이 메뉴 "모두 초기화"
+    callback reset-all();
 
     title: "메이플 재획용 타이머";
     no-frame: true;

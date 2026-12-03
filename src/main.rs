@@ -29,8 +29,8 @@ const BLINK_TICKS: u32 = 5;
 /// 휠 조정 후 이 시간 동안 추가 조정이 없으면 config.toml 저장
 const SAVE_DELAY: Duration = Duration::from_millis(800);
 
-/// 트레이 메뉴 항목 하나의 상태: (체크 = 보임, 지금 누를 수 있음)
-type MenuState = [(bool, bool); TIMER_COUNT];
+/// 트레이 메뉴 상태: 카드 항목마다 (체크 = 보임, 지금 누를 수 있음) + "모두 초기화"를 누를 수 있는지
+type MenuState = ([(bool, bool); TIMER_COUNT], bool);
 
 struct App {
     cards: Cards,
@@ -151,13 +151,18 @@ impl App {
     fn update_tray(&mut self, force: bool) {
         let Some(tray) = &self.tray else { return };
         let enabled = self.cards.enabled();
-        let state: MenuState = std::array::from_fn(|i| (enabled[i], self.cards.can_toggle(i)));
-        for (i, &(checked, clickable)) in state.iter().enumerate() {
-            if force || self.menu_shown.map(|shown| shown[i]) != Some(state[i]) {
+        let cards: [(bool, bool); TIMER_COUNT] = std::array::from_fn(|i| (enabled[i], self.cards.can_toggle(i)));
+        let reset_all = self.cards.can_reset_all();
+        let shown = self.menu_shown;
+        for (i, &(checked, clickable)) in cards.iter().enumerate() {
+            if force || shown.map(|s| s.0[i]) != Some(cards[i]) {
                 tray.set_card(i, checked, clickable);
             }
         }
-        self.menu_shown = Some(state);
+        if force || shown.map(|s| s.1) != Some(reset_all) {
+            tray.set_reset_all(reset_all);
+        }
+        self.menu_shown = Some((cards, reset_all));
     }
 
     /// 끝나는 순간 바로 눈에 띄게 (다음 깜빡임 주기를 기다리지 않음)
@@ -196,6 +201,18 @@ impl App {
         if pressed.vip_alerted {
             self.flash_now();
         }
+        self.sync(ui, now);
+    }
+
+    /// 트레이 메뉴 "모두 초기화": 켜진 카드를 전부 멈추고 처음 상태로.
+    /// 메뉴를 열어 둔 사이에 이미 전부 처음 상태가 됐으면 아무것도 안 하고 회색 표시만 맞춘다.
+    fn reset_all(&mut self, ui: &AppWindow) {
+        let now = Instant::now();
+        if !self.cards.reset_all(now) {
+            self.update_tray(true);
+            return;
+        }
+        self.sound.effect(Effect::Fall);
         self.sync(ui, now);
     }
 
@@ -388,6 +405,15 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
 
+    ui.on_reset_all({
+        let (app, ui_weak) = (app.clone(), ui.as_weak());
+        move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                app.borrow_mut().reset_all(&ui);
+            }
+        }
+    });
+
     let chrome = ui.global::<Chrome>();
     // 드래그 시작만 Slint에서 받고, 이후 추적·종료는 Win32 서브클래스가 처리한다
     // (커서가 창 밖으로 나가도 끊기지 않게).
@@ -437,6 +463,14 @@ fn main() -> Result<(), slint::PlatformError> {
             move |index| {
                 if let Some(ui) = ui_weak.upgrade() {
                     ui.invoke_toggle_card(index as i32);
+                }
+            }
+        },
+        {
+            let ui_weak = ui.as_weak();
+            move || {
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.invoke_reset_all();
                 }
             }
         },

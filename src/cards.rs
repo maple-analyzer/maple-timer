@@ -79,6 +79,22 @@ impl Cards {
         self.get_mut(i)?.adjust(delta, now)
     }
 
+    /// "모두 초기화"로 바뀔 카드가 있는지 (트레이 메뉴 항목을 누를 수 있는지). 꺼진 카드는 늘 Idle이다.
+    pub fn can_reset_all(&self) -> bool {
+        self.timers.iter().any(|t| t.phase() != Phase::Idle)
+    }
+
+    /// 모두 초기화: 돌고 있는 카드는 멈추고, 처음 상태가 아닌 카드를 전부 처음 상태로. 바뀐 카드가 있으면 true.
+    pub fn reset_all(&mut self, now: Instant) -> bool {
+        let mut any = false;
+        for i in 0..TIMER_COUNT {
+            let Some(t) = self.get_mut(i) else { continue };
+            t.apply(Action::Stop, now);
+            any |= t.apply(Action::Reset, now);
+        }
+        any
+    }
+
     /// 주기적으로 호출. 이번에 끝난 카드가 있으면 true. (꺼진 카드는 Idle이라 끝날 일이 없다)
     pub fn tick(&mut self, now: Instant) -> bool {
         self.timers.iter_mut().fold(false, |any, t| t.tick(now) | any)
@@ -124,6 +140,25 @@ mod tests {
         assert!(c.adjust(union, 60, now).is_none());
         assert_eq!(c.timer(union).phase(), Phase::Idle);
         assert_eq!(c.timer(union).preset(), 1200);
+    }
+
+    #[test]
+    fn reset_all_stops_and_resets_every_card() {
+        let now = Instant::now();
+        let mut c = cards([true, false, true, true, false, true]);
+        assert!(!c.can_reset_all());
+        c.press(EXP, Action::Start, false, now).unwrap();
+        c.press(RUNE, Action::Start, false, now).unwrap();
+        c.press(RUNE, Action::Stop, false, now).unwrap();
+        c.adjust(RUNE, -60, now).unwrap();
+        c.press(VIP, Action::Start, false, now).unwrap();
+        c.tick(now + std::time::Duration::from_secs(110));
+        assert!(c.can_reset_all());
+
+        assert!(c.reset_all(now));
+        assert!(c.timers().iter().all(|t| t.phase() == Phase::Idle));
+        assert_eq!(c.timer(RUNE).display_secs(now), 900);
+        assert!(!c.reset_all(now));
     }
 
     #[test]
