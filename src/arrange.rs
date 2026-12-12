@@ -10,7 +10,7 @@
 //!
 //! 위쪽은 Win32와 무관한 자리 계산, 아래쪽(`win`)은 실제 창을 다루는 부분이다.
 
-use crate::layout::Rect;
+use crate::layout::{Anchor, Corner, Rect};
 
 /// 트레이 메뉴의 "창 배열" 항목
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,9 +42,7 @@ const FALLBACK_ASPECT: f64 = 16.0 / 9.0;
 /// 메이플의 보이는 영역(그림자 제외)이 갈 자리: 작업 영역 왼쪽 아래, 크기는 그대로.
 /// 작업 영역보다 크면 위를 맞춘다 (제목줄이 화면 밖으로 나가지 않게).
 fn maple_rect(work: Rect, size: (i32, i32)) -> Rect {
-    let (w, h) = size;
-    let top = (work.bottom - h).max(work.top);
-    Rect { left: work.left, top, right: work.left + w, bottom: top + h }
+    Anchor { corner: Corner::BottomLeft, x: work.left, y: work.bottom }.rect(size).clamped_into(work)
 }
 
 /// 브라우저의 보이는 영역이 갈 자리: 메이플 오른쪽 끝부터 작업 영역 오른쪽 끝까지, 세로는 작업 영역 전체.
@@ -75,7 +73,7 @@ fn pip_rect(work: Rect, maple_right: i32, current: (i32, i32)) -> Option<Rect> {
         h = max_h;
         w = (f64::from(h) * aspect).round() as i32;
     }
-    Some(Rect { left: work.right - w, top: work.bottom - h, right: work.right, bottom: work.bottom })
+    Some(Anchor { corner: Corner::BottomRight, x: work.right, y: work.bottom }.rect((w, h)))
 }
 
 /// 배열을 시작한다. 창이 최소화에서 풀리기를 기다리는 동안 앱이 멈추지 않게 따로 스레드에서 한다.
@@ -113,15 +111,15 @@ mod win {
     };
     use windows_sys::Win32::UI::Shell::VirtualDesktopManager;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextW,
+        EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetWindow, GetWindowLongW, GetWindowTextW,
         GetWindowThreadProcessId, HWND_TOP, IsIconic, IsWindowVisible, IsZoomed, SW_RESTORE, SWP_NOACTIVATE,
-        SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindow, WS_EX_TOOLWINDOW,
-        WS_EX_TOPMOST,
+        SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindow, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     };
     use windows_sys::core::{GUID, HRESULT};
 
     use super::{Target, browser_rect, maple_rect, pip_rect};
     use crate::layout::Rect;
+    use crate::platform::{rect_of, window_rect};
 
     /// 메이플 창 제목. 정확히 같아야 한다 (브라우저 탭 제목 "MapleStory - Chrome" 같은 것에 걸리지 않게).
     const MAPLE_TITLE: &str = "MapleStory";
@@ -131,23 +129,28 @@ mod win {
     const FIREFOX_PIP_CLASS: &str = "MozillaDialogClass";
 
     pub fn run(target: Target) {
-        let Some(maple) = find_maple() else { return };
+        let windows = top_level_windows();
+        let Some(&maple) =
+            windows.iter().find(|&&hwnd| unsafe { IsWindowVisible(hwnd) } != 0 && title(hwnd) == MAPLE_TITLE)
+        else {
+            return;
+        };
+        let monitor = unsafe { MonitorFromWindow(maple, MONITOR_DEFAULTTONEAREST) };
+        let Some(info) = monitor_info(monitor) else { return };
+        let (work, full) = (rect_of(info.rcWork), rect_of(info.rcMonitor));
         let desktops = Desktops::new();
         let maple_desktop = desktops.id_of(maple);
-        let monitor = unsafe { MonitorFromWindow(maple, MONITOR_DEFAULTTONEAREST) };
-        // 메이플과 같은 데스크톱·모니터의 대상 창, 앞에 있는 창부터
-        let found: Vec<HWND> = top_level_windows()
+        // 메이플과 같은 모니터·데스크톱의 대상 창, 앞에 있는 창부터 (값싼 확인부터)
+        let found: Vec<HWND> = windows
             .into_iter()
-            .filter(|&hwnd| hwnd != maple && is_target(hwnd, target))
-            .filter(|&hwnd| desktops.same(maple_desktop, hwnd))
-            .filter(|&hwnd| unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) } == monitor)
+            .filter(|&hwnd| hwnd != maple && unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) } == monitor)
+            .filter(|&hwnd| is_target(hwnd, target) && desktops.same(maple_desktop, hwnd))
             .collect();
 
-        let Some(work) = work_area(monitor) else { return };
         restore(maple);
         let size = visible_rect(maple);
         let maple_to = maple_rect(work, (size.width(), size.height()));
-        move_visible(maple, maple_to);
+        move_visible(maple, maple_to, false);
 
         match target {
             Target::Chrome | Target::Firefox => {
@@ -155,12 +158,13 @@ mod win {
                     // 뒤에 있는 창부터 맨 앞으로 올리면, 끝났을 때 원래 앞뒤 순서 그대로 다른 창들 위에 놓인다
                     // (가장 최근에 쓰던 창이 맨 앞).
                     for &hwnd in found.iter().rev() {
-                        if covers_monitor(hwnd, monitor) {
-                            continue; // 전체화면(F11): 옮겨도 크롬이 되돌리므로 건너뛴다
+                        // 전체화면(F11) = 작업표시줄까지 덮어 모니터 전체를 차지하는 창. 옮겨도 크롬이 되돌리므로 건너뛴다.
+                        // 보통 최대화 창은 작업표시줄을 덮지 않아서 여기 걸리지 않는다.
+                        if window_rect(hwnd) == full {
+                            continue;
                         }
                         restore(hwnd);
-                        move_visible(hwnd, to);
-                        unsafe { SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+                        move_visible(hwnd, to, true);
                     }
                 }
             }
@@ -169,7 +173,7 @@ mod win {
                 if let Some(&pip) = found.first() {
                     let now = visible_rect(pip);
                     if let Some(to) = pip_rect(work, maple_to.right, (now.width(), now.height())) {
-                        move_visible(pip, to);
+                        move_visible(pip, to, false);
                     }
                 }
             }
@@ -188,16 +192,16 @@ mod win {
         let topmost = ex & WS_EX_TOPMOST != 0;
         // 메뉴·말풍선 같은 딸린 창은 빼고 진짜 브라우저 창만
         let main_window = ex & WS_EX_TOOLWINDOW == 0 && unsafe { GetWindow(hwnd, GW_OWNER) }.is_null();
-        let (class, exe) = match target {
-            // PIP는 "항상 위" 브라우저 창이다. 제목은 언어 설정마다 달라서 쓸 수 없다 (파이어폭스 한국어: "화면 속 화면").
-            Target::ChromePip if topmost && unsafe { IsIconic(hwnd) } == 0 => (CHROME_CLASS, "chrome.exe"),
-            Target::FirefoxPip if topmost && unsafe { IsIconic(hwnd) } == 0 => (FIREFOX_PIP_CLASS, "firefox.exe"),
-            Target::Chrome if !topmost && main_window => (CHROME_CLASS, "chrome.exe"),
-            Target::Firefox if !topmost && main_window => (FIREFOX_CLASS, "firefox.exe"),
-            _ => return false,
+        let (class, exe, pip) = match target {
+            Target::Chrome => (CHROME_CLASS, "chrome.exe", false),
+            Target::Firefox => (FIREFOX_CLASS, "firefox.exe", false),
+            Target::ChromePip => (CHROME_CLASS, "chrome.exe", true),
+            Target::FirefoxPip => (FIREFOX_PIP_CLASS, "firefox.exe", true),
         };
+        // PIP는 "항상 위" 브라우저 창이다. 제목은 언어 설정마다 달라서 쓸 수 없다 (파이어폭스 한국어: "화면 속 화면").
+        let shape_ok = if pip { topmost && unsafe { IsIconic(hwnd) } == 0 } else { !topmost && main_window };
         // 창 종류를 먼저 보고, 맞을 때만 프로그램 이름을 본다 (크롬과 같은 창 종류를 쓰는 엣지·디스코드 등을 거르려고).
-        class_name(hwnd) == class && exe_name(hwnd).is_some_and(|name| name.eq_ignore_ascii_case(exe))
+        shape_ok && class_name(hwnd) == class && exe_name(hwnd).is_some_and(|name| name.eq_ignore_ascii_case(exe))
     }
 
     /// 맨 앞 창부터 (EnumWindows는 앞뒤 순서대로 돈다)
@@ -209,12 +213,6 @@ mod win {
         let mut list: Vec<HWND> = Vec::new();
         unsafe { EnumWindows(Some(push), &mut list as *mut Vec<HWND> as LPARAM) };
         list
-    }
-
-    fn find_maple() -> Option<HWND> {
-        top_level_windows()
-            .into_iter()
-            .find(|&hwnd| unsafe { IsWindowVisible(hwnd) } != 0 && title(hwnd) == MAPLE_TITLE)
     }
 
     /// 다른 프로세스의 창이면 그 창에 메시지를 보내지 않고 시스템이 기억해 둔 제목을 읽는다 (응답 없는 창에도 멈추지 않음).
@@ -249,30 +247,10 @@ mod win {
         path.rsplit('\\').next().map(str::to_owned)
     }
 
-    fn rect_of(r: RECT) -> Rect {
-        Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
-    }
-
     fn monitor_info(monitor: HMONITOR) -> Option<MONITORINFO> {
         let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
         info.cbSize = size_of::<MONITORINFO>() as u32;
         (unsafe { GetMonitorInfoW(monitor, &mut info) } != 0).then_some(info)
-    }
-
-    fn work_area(monitor: HMONITOR) -> Option<Rect> {
-        monitor_info(monitor).map(|info| rect_of(info.rcWork))
-    }
-
-    /// 작업표시줄까지 덮어 모니터 전체를 정확히 차지하는지 = 전체화면(F11).
-    /// 보통 최대화 창은 작업표시줄을 덮지 않아서 여기 걸리지 않는다.
-    fn covers_monitor(hwnd: HWND, monitor: HMONITOR) -> bool {
-        monitor_info(monitor).is_some_and(|info| window_rect(hwnd) == rect_of(info.rcMonitor))
-    }
-
-    fn window_rect(hwnd: HWND) -> Rect {
-        let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-        unsafe { GetWindowRect(hwnd, &mut r) };
-        rect_of(r)
     }
 
     /// 눈에 보이는 창 영역 (Windows 10 이후 창 둘레의 투명한 그림자를 뺀 것)
@@ -286,24 +264,15 @@ mod win {
     }
 
     /// 보이는 영역이 정확히 `to`가 되도록 옮기고 크기를 바꾼다 (그림자 두께만큼 보정).
-    /// 크기가 같으면 옮기기만 한다.
-    fn move_visible(hwnd: HWND, to: Rect) {
+    /// 크기가 같으면 옮기기만 한다. `to_front`면 같은 호출로 다른 창들 맨 앞에 올린다 (포커스는 안 줌).
+    fn move_visible(hwnd: HWND, to: Rect, to_front: bool) {
         let (raw, vis) = (window_rect(hwnd), visible_rect(hwnd));
         let (left, top) = (to.left - (vis.left - raw.left), to.top - (vis.top - raw.top));
         let width = to.width() + (vis.left - raw.left) + (raw.right - vis.right);
         let height = to.height() + (vis.top - raw.top) + (raw.bottom - vis.bottom);
         let keep_size = if (to.width(), to.height()) == (vis.width(), vis.height()) { SWP_NOSIZE } else { 0 };
-        unsafe {
-            SetWindowPos(
-                hwnd,
-                std::ptr::null_mut(),
-                left,
-                top,
-                width,
-                height,
-                SWP_NOZORDER | SWP_NOACTIVATE | keep_size,
-            )
-        };
+        let (after, z_flag) = if to_front { (HWND_TOP, 0) } else { (std::ptr::null_mut(), SWP_NOZORDER) };
+        unsafe { SetWindowPos(hwnd, after, left, top, width, height, SWP_NOACTIVATE | keep_size | z_flag) };
     }
 
     /// 최소화·최대화를 풀고, 풀리는 동작(애니메이션)이 끝날 때까지 기다린다.

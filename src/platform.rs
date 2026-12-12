@@ -308,7 +308,7 @@ fn to_logical(r: Rect, scale: f32) -> (f32, f32) {
     (r.width() as f32 / scale, r.height() as f32 / scale)
 }
 
-fn rect_of(r: RECT) -> Rect {
+pub fn rect_of(r: RECT) -> Rect {
     Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
 }
 
@@ -318,7 +318,7 @@ fn cursor_pos() -> POINT {
     p
 }
 
-fn window_rect(hwnd: HWND) -> Rect {
+pub fn window_rect(hwnd: HWND) -> Rect {
     let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     unsafe { GetWindowRect(hwnd, &mut r) };
     rect_of(r)
