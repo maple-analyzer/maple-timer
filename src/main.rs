@@ -206,6 +206,7 @@ impl App {
         ui.set_blink(blink_on);
         // 알림음도 깜빡임과 같은 시각을 기준으로 울려서 박자가 맞는다 (버튼 효과음이 끼어들어도 그대로).
         self.sound.set_alarm(if any_audible { self.blink_since } else { None });
+        ui.set_can_hide(self.hideable());
         self.update_tray(false);
         self.schedule_wake(now);
     }
@@ -296,6 +297,13 @@ impl App {
     /// 트레이 메뉴 "맨 위로 꺼내기": 다른 창 뒤에 가려졌거나 숨겨 둔 창을 다시 맨 위에 보이게.
     fn bring_to_top(&mut self) {
         let Some(hwnd) = self.hwnd else { return };
+        // 숨기기 버튼으로 숨겼으면 Slint는 마우스가 나간 걸 모른 채라, 다시 보일 때 버튼이 마우스 올림 모양으로 남는다.
+        // 나갔다고 알려 그 표시를 지운다 (커서가 정말 창 위에 있으면 다음 움직임에 다시 켜진다).
+        if self.hidden
+            && let Some(ui) = self.ui.upgrade()
+        {
+            ui.window().dispatch_event(slint::platform::WindowEvent::PointerExited);
+        }
         platform::bring_to_top(hwnd);
         self.hidden = false;
         self.update_tray(false);
@@ -304,11 +312,19 @@ impl App {
     /// 숨기기는 모든 카드가 처음 상태일 때만 된다 (칸 끄기와 같은 규칙).
     /// 숨긴 창에서는 아무것도 시작할 수 없으니, 숨긴 동안 도는 타이머·알림·다시 그릴 것이 없다.
     /// 멈추기만 하고 숨기면 안 되는 이유: 게임 속 버프는 계속 흘러가서, 다시 보일 때 시간이 어긋난다.
-    fn can_hide(&self) -> bool {
-        !self.hidden && !self.cards.can_reset_all()
+    /// 다시 꺼낼 길(트레이 "맨 위로 꺼내기")이 없으면 숨기지 않는다: 트레이 아이콘을 못 만들었을 때
+    /// 숨기면 작업 관리자로 끄는 수밖에 없다 (다시 실행해도 하나만 실행 규칙 때문에 바로 끝난다).
+    /// 제목줄 숨기기 버튼은 이것만 본다 (숨긴 동안은 버튼이 안 보이니 `hidden`은 따질 필요가 없다).
+    fn hideable(&self) -> bool {
+        self.tray.is_some() && !self.cards.can_reset_all()
     }
 
-    /// 트레이 메뉴 "숨기기". 메뉴를 열어 둔 사이에 타이머를 시작했을 수 있으니 여기서 다시 확인한다.
+    /// 트레이 메뉴 "숨기기"를 지금 누를 수 있는지 (이미 숨겼으면 안 됨)
+    fn can_hide(&self) -> bool {
+        !self.hidden && self.hideable()
+    }
+
+    /// 트레이 메뉴 "숨기기"와 제목줄 숨기기 버튼. 메뉴를 열어 둔 사이에 타이머를 시작했을 수 있으니 여기서 다시 확인한다.
     fn hide(&mut self) {
         let Some(hwnd) = self.hwnd else { return };
         if !self.can_hide() {
@@ -613,6 +629,8 @@ fn main() -> Result<(), slint::PlatformError> {
         },
     );
     app.borrow_mut().tray = tray;
+    // 트레이 아이콘을 못 만들었으면 처음부터 숨기기 버튼을 흐리게 (그 밖에는 첫 `sync`에서 정해진다)
+    ui.set_can_hide(app.borrow().hideable());
     app.borrow_mut().update_tray(true);
 
     ui.show()?;

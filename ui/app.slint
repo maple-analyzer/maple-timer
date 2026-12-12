@@ -1,5 +1,5 @@
 import { Palette } from "palette.slint";
-import { CheckChip, Chrome, DragArea, DragKind, Fonts, InkText } from "widgets.slint";
+import { CheckChip, Chrome, DragArea, DragKind, Fonts, InkText, TitleButton } from "widgets.slint";
 import { TimerCard, TimerView, Phase, TimerAction } from "timer_card.slint";
 
 export { Chrome, DragKind, TimerView, Phase, TimerAction }
@@ -20,6 +20,8 @@ export component AppWindow inherits Window {
     in property <bool> vip-auto;
     // VIP 자동을 쓸 수 있는지 (룬·VIP 카드가 둘 다 켜져 있을 때)
     in property <bool> vip-available: true;
+    // 숨기기를 누를 수 있는지 (켜진 카드가 모두 처음 상태이고 트레이 아이콘이 있을 때)
+    in property <bool> can-hide: true;
     // 켜진 카드가 있는 열·행 수 (나머지는 접힘)
     in property <int> cols: 2;
     in property <int> rows: 2;
@@ -31,7 +33,7 @@ export component AppWindow inherits Window {
     callback toggle-card(int);
     // 트레이 메뉴 "모두 초기화"
     callback reset-all();
-    // 트레이 메뉴 "맨 위로 꺼내기" / "숨기기"
+    // 트레이 메뉴 "맨 위로 꺼내기" / "숨기기" (숨기기는 제목줄 버튼도 같이 쓴다)
     callback bring-to-top();
     callback hide-window();
 
@@ -67,9 +69,9 @@ export component AppWindow inherits Window {
     // 맨 아래: 빈 곳 어디를 잡아도 창 이동
     DragArea { }
 
-    // 제목줄. 모든 요소를 고정 좌표로 둔다: 제목 글자가 바뀌어도(마우스 올림 안내) 체크 칸·×가 움직이지 않게.
+    // 제목줄. 모든 요소를 고정 좌표로 둔다: 제목 글자가 바뀌어도(마우스 올림 안내) 체크 칸·숨기기·×가 움직이지 않게.
     // (예전에는 안내 문구가 길어지면 체크 칸이 밀려 → 마우스가 벗어나 → 원래대로 → 다시 올라감, 이 반복으로 깜빡였다)
-    // 세로 기준선은 제목줄 한가운데: 글자는 잉크 중심을, 체크 칸과 ×는 도형 중심을 맞춘다.
+    // 세로 기준선은 제목줄 한가운데: 글자는 잉크 중심을, 체크 칸·숨기기·×는 도형 중심을 맞춘다.
     Rectangle {
         x: 0;
         y: 0;
@@ -82,10 +84,14 @@ export component AppWindow inherits Window {
             width: max(0px, vip-chip.x - self.x - 4px * root.k);
             height: parent.height;
             text: root.notice != "" ? root.notice
-                : vip-chip.has-hover && !root.vip-available ? "룬·VIP 카드를 켜야 쓸 수 있음"
+                : hide.has-hover && !root.can-hide ? "타이머가 모두 처음일 때만"
+                : hide.has-hover ? "트레이 메뉴로 다시 꺼냄"
+                : vip-chip.has-hover && !root.vip-available ? "룬·VIP 카드를 켜야 함"
                 : vip-chip.has-hover ? "룬 시작·반복 때 VIP 알림"
                 : root.title;
             text-color: root.notice != "" ? Palette.peach
+                : hide.has-hover && !root.can-hide ? Palette.overlay1
+                : hide.has-hover ? Palette.text
                 : vip-chip.has-hover && !root.vip-available ? Palette.overlay1
                 : vip-chip.has-hover ? Palette.mauve
                 : Palette.subtext0;
@@ -93,7 +99,7 @@ export component AppWindow inherits Window {
         }
 
         vip-chip := CheckChip {
-            x: close.x - self.width;
+            x: hide.x - self.width;
             y: 2px * root.k;
             width: 62px * root.k;
             height: parent.height - 2 * self.y;
@@ -106,30 +112,32 @@ export component AppWindow inherits Window {
             }
         }
 
-        close := Rectangle {
-            x: parent.width - self.width;
-            y: 0;
-            width: 30px * root.k;
+        // 숨기기 (트레이 메뉴 "숨기기"와 같다). 누를 수 없을 때는 흐리게, 마우스를 올리면 이유를 제목줄에 보인다.
+        // 안내 문구는 기본 2열 창의 제목 칸(약 126k)에 들어가도록 짧게 쓴다 (어림값이라 실제 창에서 확인할 것).
+        hide := TitleButton {
+            x: close.x - self.width;
             height: parent.height;
-            background: close-ta.pressed ? Palette.maroon : close-ta.has-hover ? Palette.red : transparent;
-
-            // ×는 글자 대신 선 두 개로 그린다: 글꼴의 × 글리프는 칸 중심보다 0.12em 아래에 있어서 어긋나 보였다.
-            Path {
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
-                width: 8px * root.k;
-                height: self.width;
-                viewbox-width: 10;
-                viewbox-height: 10;
-                commands: "M 1 1 L 9 9 M 9 1 L 1 9";
-                stroke: close-ta.has-hover ? Palette.crust : Palette.subtext0;
-                stroke-width: max(1px, 1.3px * root.k);
-                fill: transparent;
+            k: root.k;
+            commands: "M 1 5 L 9 5";
+            enabled: root.can-hide;
+            hover-background: Palette.surface1;
+            pressed-background: Palette.surface2;
+            hover-stroke: Palette.text;
+            clicked => {
+                root.hide-window();
             }
-            close-ta := TouchArea {
-                clicked => {
-                    Chrome.close();
-                }
+        }
+
+        close := TitleButton {
+            x: parent.width - self.width;
+            height: parent.height;
+            k: root.k;
+            commands: "M 1 1 L 9 9 M 9 1 L 1 9";
+            hover-background: Palette.red;
+            pressed-background: Palette.maroon;
+            hover-stroke: Palette.crust;
+            clicked => {
+                Chrome.close();
             }
         }
     }

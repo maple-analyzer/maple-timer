@@ -256,3 +256,46 @@ export component CheckChip inherits Rectangle {
         }
     }
 }
+
+// 제목줄 오른쪽 끝의 작은 버튼 (숨기기, ×). 높이는 쓰는 쪽이 제목줄 높이로 정한다. 아이콘은 글자 대신 선으로 그린다:
+// 글꼴의 × 글리프는 칸 중심보다 0.12em 아래에 있어서 어긋나 보였다.
+// enabled가 false면 아이콘을 흐리게 그리고 눌러도 반응하지 않는다. 이유를 알려 줄 수 있게 마우스 올림(has-hover)은 그대로 알린다.
+export component TitleButton inherits Rectangle {
+    // 10×10 칸 안의 선 (Path commands)
+    in property <string> commands;
+    in property <bool> enabled: true;
+    in property <color> hover-background;
+    in property <color> pressed-background;
+    in property <color> hover-stroke;
+    in property <float> k: 1;
+    callback clicked;
+    out property <bool> has-hover: ta.has-hover;
+
+    y: 0;
+    width: 30px * root.k;
+    background: !root.enabled ? transparent
+        : ta.pressed ? root.pressed-background
+        : ta.has-hover ? root.hover-background
+        : transparent;
+
+    Path {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 8px * root.k;
+        height: self.width;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        commands: root.commands;
+        stroke: !root.enabled ? Palette.surface2 : ta.has-hover ? root.hover-stroke : Palette.subtext0;
+        stroke-width: max(1px, 1.3px * root.k);
+        fill: transparent;
+    }
+
+    ta := TouchArea {
+        clicked => {
+            if root.enabled {
+                root.clicked();
+            }
+        }
+    }
+}
